@@ -133,11 +133,7 @@
 
   .btnrow { display: flex; gap: 8px; padding: 12px 16px; }
   .sbtn { flex: 1; background: transparent;  border-radius: 8px; padding: 9px 0; font-size: 12px; font-weight: 600; color: #2d2a3a; cursor: pointer; text-align: center; display: block; border: 1px solid #00000014; }
-  .savebox { margin: 10px 0 12px; padding: 12px; border: 1px solid #00000010; border-radius: 10px; background: #fbfaf8; }
-  .savebox p { font-size: 11px; line-height: 1.6; color: #00000077; word-break: break-all; }
-  .savebox b { color: #2d2a3a; }
-  .savebox .savemsg { margin: 2px 0 10px; word-break: normal; }
-  .savebox a { text-decoration: none; }
+  .savemsg { font-size: 11px; line-height: 1.6; color: #b06b6b; padding: 10px 0 2px; }
   .snaps { padding: 12px 16px 14px; border-top: 1px solid #00000010; }
   .note { font-size: 10px; color: #00000066; padding: 0 16px 12px; line-height: 1.5; }
   .confirmtext { font-size: 12px; color: #2d2a3a; margin-bottom: 12px; line-height: 1.5; }
@@ -153,7 +149,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.11"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.12"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -1075,36 +1071,26 @@
   var acctDraft = null; // 並べ替え中も入力途中の内容を残す
   var acctFormOpen = null; // "new" | account id | null
 
-  // 作ったファイルを host の中に表示し、共有画面も開く。
-  // 共有画面が開けない環境でも必ず画面に結果が出て、別の方法でも保存できるようにする
+  // 共有画面でファイルを渡す。共有が使えない環境ではそのままダウンロード。
+  // 失敗したときだけ host に短い案内を出す（閉じただけなら何も出さない）
   function deliver(host, data, fn, type, onSaved) {
-    var blob = new Blob([data], { type: type }), file = null, busy = false;
-    try { file = new File([data], fn, { type: type }); if (!navigator.canShare || !navigator.canShare({ files: [file] })) file = null; } catch (e) { file = null; }
-    if (host._url) URL.revokeObjectURL(host._url);
-    host._url = URL.createObjectURL(blob);
     host.innerHTML = "";
-    var box = el('<div class="savebox"><p><b>' + esc(fn) + '</b></p><p class="savemsg"></p><div style="display:flex;gap:8px"></div></div>');
-    var note = box.querySelector(".savemsg"), row = box.lastChild;
-    function done(text) { note.textContent = text; if (onSaved) onSaved(); }
-    function share() {
-      if (busy) return;
-      busy = true; setTimeout(function () { busy = false; }, 1500); // 返事が来ない場合も、もう一度押せるようにする
+    var file = null;
+    try { file = new File([data], fn, { type: type }); if (!navigator.canShare || !navigator.canShare({ files: [file] })) file = null; } catch (e) { file = null; }
+    if (file) {
       var pr;
       try { pr = navigator.share({ files: [file] }); } catch (e) { pr = Promise.reject(e); }
-      pr.then(function () { busy = false; done("保存しました。"); }, function (e) {
-        busy = false;
-        note.textContent = e && e.name === "AbortError" ? "保存は完了していません。もう一度下のボタンから保存できます。"
-          : "共有画面を開けませんでした。もう一度「共有・保存」を押すか、「ダウンロード」をお試しください。（" + ((e && e.name) || "不明なエラー") + "）";
+      pr.then(function () { if (onSaved) onSaved(); }, function (e) {
+        if (e && e.name === "AbortError") return;
+        host.innerHTML = '<p class="savemsg">共有画面を開けませんでした。もう一度押してください。（' + esc((e && e.name) || "不明なエラー") + '）</p>';
       });
+      return;
     }
-    if (file) { var sb = el('<button class="sbtn">共有・保存</button>'); sb.onclick = share; row.appendChild(sb); }
-    var dl = el('<a class="sbtn">ダウンロード</a>');
-    dl.href = host._url; dl.download = fn;
-    dl.onclick = function () { done("ダウンロードを開始しました。"); };
-    row.appendChild(dl);
-    note.textContent = file ? "ファイルを作りました。共有画面で「“ファイル”に保存」を選んでください。" : "ファイルを作りました。「ダウンロード」を押して保存してください。";
-    host.appendChild(box);
-    if (file) share();
+    var a = document.createElement("a"), url = URL.createObjectURL(new Blob([data], { type: type }));
+    a.href = url; a.download = fn;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    if (onSaved) onSaved();
   }
 
   /* ---------- バックアップ ---------- */
@@ -1112,9 +1098,9 @@
   function backupObj() {
     return { app: "kakeibo", version: 2, exportedAt: new Date().toISOString(), settings: { startDay: state.startDay, budget: state.budget, calExclude: state.calExclude, calFixed: state.calFixed }, accounts: state.accounts, txs: state.txs };
   }
-  function exportData(host) {
+  function exportData(host, after) {
     deliver(host, JSON.stringify(backupObj(), null, 2), "kakeibo-backup-" + todayStr() + ".json", "application/json", function () {
-      state.lastExport = Date.now(); dbSetMeta("lastExport", state.lastExport);
+      state.lastExport = Date.now(); dbSetMeta("lastExport", state.lastExport); if (after) after();
     });
   }
   // 1日1回、アプリを開いたときにアプリの中へ控えを残す（直近7日分）
@@ -1137,7 +1123,7 @@
     var card = el('<div class="card"><div style="padding:12px 16px"><p class="confirmtext" style="margin-bottom:10px">' + (state.lastExport ? "最後にバックアップを保存してから" + days + "日たちました。" : "バックアップがまだファイルに保存されていません。") + '</p></div></div>');
     var pad = card.firstChild, row = el('<div style="display:flex;gap:8px"></div>'), host = el('<div></div>');
     var a = el('<button class="sbtn">ファイルとして保存</button>'), b = el('<button class="sbtn" style="color:#00000077">あとで</button>');
-    a.onclick = function () { exportData(host); };
+    a.onclick = function () { exportData(host, function () { card.remove(); }); };
     b.onclick = function () { state.remindOff = todayStr(); dbSetMeta("remindOff", state.remindOff); card.remove(); };
     row.appendChild(a); row.appendChild(b); pad.appendChild(row); pad.appendChild(host);
     return card;
@@ -1336,10 +1322,10 @@
       b.onclick = function () {
         host.innerHTML = "";
         var list = count();
-        if (!list) { host.appendChild(el('<div class="savebox"><p class="savemsg" style="margin:0">' + esc(msg.textContent) + '保存する期間を選び直してください。</p></div>')); return; }
+        if (!list) { host.appendChild(el('<p class="savemsg">' + esc(msg.textContent) + '保存する期間を選び直してください。</p>')); return; }
         var data;
         try { data = build(list, fromInp.value, toInp.value); }
-        catch (e) { host.appendChild(el('<div class="savebox"><p class="savemsg" style="margin:0">ファイルを作れませんでした。期間を短くしてお試しください。（' + esc(String((e && e.message) || e)) + '）</p></div>')); return; }
+        catch (e) { host.appendChild(el('<p class="savemsg">ファイルを作れませんでした。期間を短くしてお試しください。（' + esc(String((e && e.message) || e)) + '）</p>')); return; }
         deliver(host, data, "kakeibo-" + fromInp.value + "_" + toInp.value + "." + ext, type);
       };
       btns.appendChild(b);
