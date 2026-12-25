@@ -164,7 +164,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.26"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.27"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -1462,7 +1462,7 @@
         .filter(function (x) { return !seenT[x.tx.id] && [x.tx.fromId, x.tx.toId].every(function (id) { return !id || accById(id); }); });
       state.trash = tr; dbSetMeta("trash", tr).catch(function () {});
       // 固定費の入っていない古いバックアップなら、今の設定のうち口座が残っているものを引き継ぐ
-      var fx = Array.isArray(st.fixed) ? st.fixed.filter(function (f) { return idOk(f) && f.name; }).map(fixFixed) : state.fixed.filter(function (f) { return accById(f.fromId); });
+      var fx = Array.isArray(st.fixed) ? st.fixed.filter(function (f) { return idOk(f) && f.name; }).map(fixFixed) : state.fixed.filter(function (f) { return accById(f.fromId) && (!f.toId || accById(f.toId)); });
       state.fixed = fx; dbSetMeta("fixed", fx).then(autoFixed);
       if (Array.isArray(st.calExclude)) { state.calExclude = st.calExclude.map(String); dbSetMeta("calExclude", state.calExclude); }
       if (typeof st.calFixed === "boolean") { state.calFixed = st.calFixed; dbSetMeta("calFixed", st.calFixed); }
@@ -1487,13 +1487,14 @@
     if (fixedRunning) return fixedRunning;
     var today = todayStr(), cur = monthNo(new Date()), add = [], next = state.fixed.map(function (f) {
       f = Object.assign({}, f);
-      if (!accById(f.fromId)) return f;
+      if (!accById(f.fromId) || (kindOf(f) === "transfer" && !accById(f.toId))) return f;
       for (var n = Math.max(f.last + 1, cur - 35); n <= cur; n++) {
         var date = fixedDate(n, f.day);
         if (date > today) break;
         var id = "fx-" + f.id + "-" + n;
         if (state.txs.some(function (t) { return t.id === id; })) { f.last = n; continue; }
-        if (isInc(f)) add.push({ id: id, type: "income", toId: f.fromId, amount: f.amount, date: date, memo: f.name, createdAt: Date.now() + add.length });
+        if (kindOf(f) === "transfer") add.push({ id: id, type: "transfer", fromId: f.fromId, toId: f.toId, amount: f.amount, date: date, memo: f.name, createdAt: Date.now() + add.length });
+        else if (kindOf(f) === "income") add.push({ id: id, type: "income", toId: f.fromId, amount: f.amount, date: date, memo: f.name, createdAt: Date.now() + add.length });
         else add.push({ id: id, type: "expense", fromId: f.fromId, amount: f.amount, category: f.category || f.name, fixed: true, important: false, date: date, memo: f.category && f.category !== f.name ? f.name : "", createdAt: Date.now() + add.length });
         f.last = n;
       }
@@ -1510,45 +1511,52 @@
   function autoFixed() { // 起動時・日付が変わったとき
     runFixed().then(function (add) {
       if (!add.length) return;
-      var inc = add.some(function (t) { return t.type === "income"; }), exp = add.some(function (t) { return t.type === "expense"; });
-      state.fixedNote = add.map(function (t) { return fmtDate(t.date) + " " + (t.memo || t.category) + " " + (inc && exp ? (t.type === "income" ? "+" : "-") : "") + yen(t.amount); });
-      state.fixedNoteHead = inc && exp ? "固定収入と固定費" : (inc ? "固定収入" : "固定費");
+      var kinds = FIXKINDS.filter(function (k) { return add.some(function (t) { return t.type === k[0]; }); });
+      state.fixedNote = add.map(function (t) { return fmtDate(t.date) + " " + (t.memo || t.category) + " " + (kinds.length > 1 ? { income: "+", expense: "-", transfer: "振替 " }[t.type] : "") + yen(t.amount); });
+      state.fixedNoteHead = kinds.map(function (k) { return k[1]; }).join("・");
       if (!root.querySelector(".formpad input")) renderView();
     }).catch(function () {});
   }
   // 並び順：動かすまでは日付順。動かした後はその順で、新しく足した分は最後
-  function fixedList(inc) {
-    return state.fixed.filter(function (f) { return isInc(f) === inc; }).sort(function (a, b) {
+  function fixedList(kind) {
+    return state.fixed.filter(function (f) { return kindOf(f) === kind; }).sort(function (a, b) {
       return a.ord && b.ord ? a.ord - b.ord : (a.ord ? -1 : (b.ord ? 1 : a.day - b.day));
     });
   }
   var fixedDraft = null; // 並べ替え中の入力途中の内容
   function moveFixed(f, dir) {
-    var list = fixedList(isInc(f)), i = list.findIndex(function (x) { return x.id === f.id; }), j = i + dir;
+    var list = fixedList(kindOf(f)), i = list.findIndex(function (x) { return x.id === f.id; }), j = i + dir;
     if (i < 0 || j < 0 || j >= list.length) return Promise.resolve();
     list.splice(j, 0, list.splice(i, 1)[0]);
     return saveFixedList(state.fixed.map(function (x) { var n = list.findIndex(function (y) { return y.id === x.id; }); return n < 0 ? x : Object.assign({}, x, { ord: n + 1 }); }));
   }
-  function isInc(f) { return f.kind === "income"; }
+  // 種類：[種類, 呼び名, 追加中の印]
+  var FIXKINDS = [["income", "固定収入", "new-income"], ["expense", "固定費", "new-expense"], ["transfer", "固定振替", "new-transfer"]];
+  function kindOf(f) { return f.kind === "income" || f.kind === "transfer" ? f.kind : "expense"; }
   function saveFixedList(list) { return dbSetMeta("fixed", list).then(function () { state.fixed = list; }); }
-  function fixFixed(f) { f.id = str(f.id); f.kind = isInc(f) ? "income" : "expense"; f.name = str(f.name); f.category = str(f.category); f.fromId = str(f.fromId); f.amount = Math.max(0, toNum(f.amount)); f.day = Math.min(31, Math.max(1, toNum(f.day))); f.last = toNum(f.last); f.ord = Math.max(0, toNum(f.ord)); return f; }
+  function fixFixed(f) { f.id = str(f.id); f.kind = kindOf(f); f.toId = str(f.toId); f.name = str(f.name); f.category = str(f.category); f.fromId = str(f.fromId); f.amount = Math.max(0, toNum(f.amount)); f.day = Math.min(31, Math.max(1, toNum(f.day))); f.last = toNum(f.last); f.ord = Math.max(0, toNum(f.ord)); return f; }
 
-  function fixedForm(f, inc) { // inc: 固定収入
-    var W = inc ? "固定収入" : "固定費", where = inc ? "fixedin" : "fixed";
+  function fixedForm(f, kind) {
+    var inc = kind === "income", tr = kind === "transfer", W = FIXKINDS.find(function (k) { return k[0] === kind; })[1], where = kind;
     var card = el('<div class="card"></div>'), pad = el('<div class="formpad"></div>'), cur = monthNo(new Date());
     pad.appendChild(el('<div class="seclbl" style="margin:0 0 10px">' + W + (f ? "を編集" : "を追加") + '</div>'));
     function field(label, node) { var x = el('<div class="ffield" style="margin-bottom:12px"><div class="flabel">' + label + '</div></div>'); x.appendChild(node); pad.appendChild(x); return x; }
-    var nameInp = el('<input class="finp" type="text" placeholder="' + (inc ? "例：給料、年金、手当" : "例：家賃、スマホ代、サブスク") + '" />');
+    var nameInp = el('<input class="finp" type="text" placeholder="' + (inc ? "例：給料、年金、手当" : tr ? "例：貯金、チャージ、借金の返済" : "例：家賃、スマホ代、サブスク") + '" />');
     var amtInp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="0" />');
     var daySel = el('<select class="fsel"></select>');
     for (var d = 1; d <= 31; d++) daySel.appendChild(el('<option value="' + d + '">' + (d === 31 ? "月末" : "毎月" + d + "日") + '</option>'));
-    var accSel = accSelect(inc ? assetAccs() : state.accounts, f ? f.fromId : "", inc ? "入金先を選ぶ" : "支払い元を選ぶ");
+    var accSel = accSelect(inc ? assetAccs() : tr ? nonCardAccs() : state.accounts, f ? f.fromId : "", inc ? "入金先を選ぶ" : tr ? "出金元を選ぶ" : "支払い元を選ぶ");
+    var toSel = tr ? accSelect(nonCardAccs(), f ? f.toId : "", "入金先を選ぶ") : null;
     var catInp = el('<input class="finp" type="text" list="catlist2" placeholder="空欄なら名前と同じ" />'), dl = el('<datalist id="catlist2"></datalist>');
     usedCategories().forEach(function (c) { dl.appendChild(el('<option value="' + esc(c) + '"></option>')); });
     if (f) { nameInp.value = f.name; amtInp.value = f.amount; daySel.value = f.day; catInp.value = f.category; }
     else daySel.value = Math.min(31, new Date().getDate());
-    field("名前", nameInp); field("金額", amtInp); field(inc ? "入金日" : "支払い日", daySel); field(inc ? "入金先" : "支払い元", accSel);
-    if (!inc) field("統計の項目（任意）", catInp).appendChild(dl);
+    field("名前", nameInp); field("金額", amtInp); field(inc ? "入金日" : tr ? "振替日" : "支払い日", daySel); field(inc ? "入金先" : tr ? "出金元" : "支払い元", accSel);
+    if (tr) {
+      field("入金先（チャージ先）", toSel);
+      if (accsOfType("loan").length) pad.appendChild(el('<p class="fnote">借金を返すときは、入金先に借金の口座を選びます。</p>'));
+    }
+    if (!inc && !tr) field("統計の項目（任意）", catInp).appendChild(dl);
     var startSel = null;
     if (!f) {
       startSel = el('<select class="fsel"><option value="0">今月分から記録する</option><option value="1">来月分から記録する</option></select>');
@@ -1561,16 +1569,16 @@
       };
       daySel.addEventListener("change", upd); field("開始", startSel); pad.appendChild(hint); upd();
     } else pad.appendChild(el('<p class="fnote">変更は次の記録から反映されます。すでに記録された分は変わりません。</p>'));
-    if (f && fixedDraft) { nameInp.value = fixedDraft[0]; amtInp.value = fixedDraft[1]; daySel.value = fixedDraft[2]; accSel.value = fixedDraft[3]; catInp.value = fixedDraft[4]; }
+    if (f && fixedDraft) { nameInp.value = fixedDraft[0]; amtInp.value = fixedDraft[1]; daySel.value = fixedDraft[2]; accSel.value = fixedDraft[3]; catInp.value = fixedDraft[4]; if (tr) toSel.value = fixedDraft[5]; }
     fixedDraft = null;
-    var mates = f ? fixedList(inc) : [];
+    var mates = f ? fixedList(kind) : [];
     if (mates.length > 1) {
       var pos = mates.findIndex(function (x) { return x.id === f.id; }), mrow = el('<div style="display:flex;gap:8px"></div>');
       var up = el('<button class="fbtn cancel" style="flex:1">上へ</button>'), down = el('<button class="fbtn cancel" style="flex:1">下へ</button>');
       up.disabled = pos <= 0; down.disabled = pos >= mates.length - 1;
       var move = function (dir) {
         up.disabled = down.disabled = true;
-        var draft = [nameInp.value, amtInp.value, daySel.value, accSel.value, catInp.value];
+        var draft = [nameInp.value, amtInp.value, daySel.value, accSel.value, catInp.value, tr ? toSel.value : ""];
         moveFixed(f, dir).then(function () { fixedDraft = draft; renderSettings(); }, function () { up.disabled = pos <= 0; down.disabled = pos >= mates.length - 1; });
       };
       up.onclick = function () { move(-1); }; down.onclick = function () { move(1); };
@@ -1592,7 +1600,8 @@
       if (!name) { nameInp.focus(); return; }
       if (amount <= 0) { amtInp.focus(); return; }
       if (!accSel.value) { accSel.focus(); return; }
-      var v = { id: f ? f.id : uid(), kind: inc ? "income" : "expense", name: name, amount: amount, day: +daySel.value, fromId: accSel.value, category: catInp.value.trim(), last: f ? f.last : cur - 1 + (+startSel.value), ord: f ? f.ord : 0 };
+      if (tr && (!toSel.value || toSel.value === accSel.value)) { if (toSel.value) alert("出金元と入金先には、別の口座を選んでください。"); toSel.focus(); return; }
+      var v = { id: f ? f.id : uid(), kind: kind, toId: tr ? toSel.value : "", name: name, amount: amount, day: +daySel.value, fromId: accSel.value, category: catInp.value.trim(), last: f ? f.last : cur - 1 + (+startSel.value), ord: f ? f.ord : 0 };
       sb.disabled = true;
       saveFixedList(f ? state.fixed.map(function (x) { return x.id === f.id ? v : x; }) : state.fixed.concat([v])).then(runFixed).then(function (add) {
         fixedOpen = null; renderSettings({ where: where, text: W + "を保存しました" + (add.length ? "（" + add.map(function (t) { return fmtDate(t.date); }).join("、") + " の分を記録しました）" : "") });
@@ -1686,8 +1695,8 @@
           alert("この口座を使った記録があるため削除できません。先に該当の記録を削除してください。");
           return;
         }
-        var fx = state.fixed.filter(function (f) { return f.fromId === acc.id; });
-        if (fx.length) { alert("毎月の固定収入・固定費（" + fx.map(function (f) { return f.name; }).join("、") + "）に使っているため削除できません。先にそちらの口座を変えてください。"); return; }
+        var fx = state.fixed.filter(function (f) { return f.fromId === acc.id || f.toId === acc.id; });
+        if (fx.length) { alert("毎月の固定収入・固定費・固定振替（" + fx.map(function (f) { return f.name; }).join("、") + "）に使っているため削除できません。先にそちらの口座を変えてください。"); return; }
         var keep = state.trash.filter(function (x) { return x.tx.fromId !== acc.id && x.tx.toId !== acc.id; }), lost = state.trash.length - keep.length;
         if (!confirm("口座「" + acc.name + "」を削除しますか？" + (lost ? "\nごみ箱にある、この口座の記録" + lost + "件も完全に削除されます。" : ""))) return;
         var linked = state.accounts.filter(function (a) { return a.payFrom === acc.id; }).map(function (a) { return Object.assign({}, a, { payFrom: null }); });
@@ -1817,15 +1826,15 @@
     bcard2.appendChild(bpad2); settingsEl.appendChild(bcard2);
     if (msg && msg.where === "budget") settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
 
-    // 毎月の固定収入・固定費
-    [["income", "固定収入", "new-in", "fixedin"], ["expense", "固定費", "new", "fixed"]].forEach(function (k) {
-    var inc = k[0] === "income", list = fixedList(inc);
+    // 毎月の固定収入・固定費・固定振替
+    FIXKINDS.forEach(function (k) {
+    var list = fixedList(k[0]);
     settingsEl.appendChild(el('<p class="seclbl">毎月の' + k[1] + '</p>'));
     if (list.length) {
       var fcard = el('<div class="card"></div>'), fpad = el('<div style="padding:10px 16px"></div>'), fsum = 0;
       list.forEach(function (f) {
         fsum += f.amount;
-        var row = el('<div class="accrow" style="align-items:center"><span class="fxday">' + fixedDayLabel(f.day) + '</span><span class="fxname"><span>' + esc(f.name) + '</span><small>' + esc(accName(f.fromId)) + '</small></span><span class="accbal" style="font-size:12px">' + yen(f.amount) + '</span></div>');
+        var row = el('<div class="accrow" style="align-items:center"><span class="fxday">' + fixedDayLabel(f.day) + '</span><span class="fxname"><span>' + esc(f.name) + '</span><small>' + esc(accName(f.fromId) + (f.toId ? " → " + accName(f.toId) : "")) + '</small></span><span class="accbal" style="font-size:12px">' + yen(f.amount) + '</span></div>');
         if (fixedOpen === f.id) row.appendChild(el('<span class="rtag2" style="margin-left:8px;background:rgba(179,217,143,0.5)">編集中</span>'));
         else { var eb = el('<button class="editbtn" style="margin-left:8px">編集</button>'); eb.onclick = function () { fixedOpen = f.id; renderSettings(); }; row.appendChild(eb); }
         fpad.appendChild(row);
@@ -1835,13 +1844,15 @@
     }
     var fcur = list.find(function (f) { return f.id === fixedOpen; });
     if (fcur || fixedOpen === k[2]) {
-      settingsEl.appendChild(fixedForm(fcur || null, inc));
+      settingsEl.appendChild(fixedForm(fcur || null, k[0]));
     } else {
       var fadd = el('<button class="addbtn">＋ ' + k[1] + 'を追加</button>');
-      fadd.onclick = function () { if (!(inc ? assetAccs() : state.accounts).length) { alert(inc ? "先に、入金先の口座を追加してください。" : "先に、支払いに使う口座を追加してください。"); return; } fixedOpen = k[2]; renderSettings(); };
+      fadd.onclick = function () { var need = k[0] === "transfer" ? 2 : 1, accs = k[0] === "income" ? assetAccs() : k[0] === "transfer" ? nonCardAccs() : state.accounts;
+        if (accs.length < need) { alert({ income: "先に、入金先の口座を追加してください。", expense: "先に、支払いに使う口座を追加してください。", transfer: "振替には、カード以外の口座が2つ必要です。先に口座を追加してください。" }[k[0]]); return; }
+        fixedOpen = k[2]; renderSettings(); };
       settingsEl.appendChild(fadd);
     }
-    if (msg && msg.where === k[3]) settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
+    if (msg && msg.where === k[0]) settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
     });
 
     // 月の区切り
@@ -1937,7 +1948,7 @@
         b.onclick = function () { confirming = true; paint(); };
         dpad.appendChild(b);
       } else {
-        dpad.appendChild(el('<p class="confirmtext">すべての口座・記録・毎月の固定収入と固定費を、ごみ箱の中身も含めて削除します。この操作は取り消せません。</p>'));
+        dpad.appendChild(el('<p class="confirmtext">すべての口座・記録・毎月の固定収入・固定費・固定振替を、ごみ箱の中身も含めて削除します。この操作は取り消せません。</p>'));
         var row = el('<div style="display:flex;gap:8px"></div>');
         var cancel = el('<button class="sbtn" style="flex:1">キャンセル</button>');
         var del = el('<button class="sbtn danger" style="flex:1">削除する</button>');
