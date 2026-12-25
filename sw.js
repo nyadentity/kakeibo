@@ -2,7 +2,7 @@
 // HTML はネットワーク優先（オンラインなら常に最新の index.html を取得）。
 // これにより index.html を上書きするだけで、次回起動時に自動で最新へ更新されます。
 // アイコン・manifest はキャッシュ優先（変わらないので再取得しない）。
-const CACHE = "kakeibo-app-v1";
+const CACHE = "kakeibo-app-v2";
 
 const APP_ASSETS = [
   "./index.html",
@@ -15,15 +15,16 @@ const APP_ASSETS = [
 self.addEventListener("install", e => {
   e.waitUntil(
     caches.open(CACHE)
-      .then(c => Promise.allSettled(APP_ASSETS.map(a => c.add(a))))
+      .then(c => Promise.allSettled(APP_ASSETS.map(a => c.add(new Request(a, { cache: "reload" })))))
       .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener("activate", e => {
+  // 同じ github.io 上の他アプリのキャッシュは消さない（kakeibo で始まるものだけ整理）
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith("kakeibo") && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -46,7 +47,7 @@ self.addEventListener("fetch", e => {
   // アプリ本体（HTML）はネットワーク優先。オフライン時のみキャッシュ。
   if (isHtmlRequest(req)) {
     e.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-cache" })
         .then(res => {
           if (res && res.status === 200) {
             const copy = res.clone();
