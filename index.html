@@ -55,7 +55,6 @@
   .accrow { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; }
   .accname { font-size: 13px; color: #2d2a3a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .accbal { font-size: 14px; font-weight: 700; color: #2d2a3a; flex-shrink: 0; margin-left: auto; }
-  .wtag { font-size: 9px; font-weight: 600; color: #00000066; background: rgba(179,217,143,0.4); border-radius: 6px; padding: 1px 6px; flex-shrink: 0; }
   .subnote { font-size: 10px; color: #00000066; margin-top: 2px; }
 
   .searchcard .cardpad { padding: 4px 14px; align-items: center; }
@@ -137,7 +136,20 @@
   .btnrow { display: flex; gap: 8px; padding: 12px 16px; }
   .sbtn { flex: 1; background: transparent;  border-radius: 8px; padding: 9px 0; font-size: 12px; font-weight: 600; color: #2d2a3a; cursor: pointer; text-align: center; display: block; border: 1px solid #00000014; }
   .savemsg { font-size: 11px; line-height: 1.6; color: #b06b6b; padding: 10px 0 2px; }
-  .snaps { padding: 12px 16px 14px; border-top: 1px solid #00000010; }
+  .trashhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 10px; }
+  .trashbtns { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .toprow .editbtn, .trashbtns .editbtn { white-space: nowrap; }
+  .budrow { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+  .budrow .finp { width: 104px; flex: none; margin-left: auto; }
+  .budrow .rtag2 { white-space: nowrap; }
+  .budyen { font-size: 12px; color: #00000077; margin-left: -4px; }
+  .accbud { padding: 2px 0 4px; }
+  .accbud .budgetbar { margin-top: 2px; }
+  .accbud small { font-weight: 400; color: #00000066; }
+  .fxday { font-size: 11px; font-weight: 600; color: #00000077; width: 32px; flex-shrink: 0; }
+  .fxname { min-width: 0; font-size: 13px; color: #2d2a3a; }
+  .fxname span, .fxname small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fxname small { font-size: 10px; color: #00000066; }
   .note { font-size: 10px; color: #00000066; padding: 0 16px 12px; line-height: 1.5; }
   .confirmtext { font-size: 12px; color: #2d2a3a; margin-bottom: 12px; line-height: 1.5; }
   .danger { background: #f3e3e3; color: #b06b6b; border-color: #d8a5a5; font-weight: 700; }
@@ -152,7 +164,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.20"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.23"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -240,7 +252,7 @@
     { key: "cash",   label: "現金" },
     { key: "emoney", label: "電子マネー" },
     { key: "card",   label: "カード" },
-    { key: "loan",   label: "貸し借り" }
+    { key: "loan",   label: "借金" }
   ];
   function accTypeOf(k) { for (var i = 0; i < ACCTYPES.length; i++) if (ACCTYPES[i].key === k) return ACCTYPES[i]; }
   var CAT_DEFAULTS = ["食費","日用品","家賃","光熱費","通信","医療","交通","交際","娯楽","子ども","その他"];
@@ -272,7 +284,7 @@
     if (t.category != null) t.category = str(t.category);
     return t;
   }
-  function fixAcc(a) { a.id = str(a.id); a.name = str(a.name); a.initBalance = toNum(a.initBalance); a.createdAt = toNum(a.createdAt); return a; }
+  function fixAcc(a) { a.id = str(a.id); a.name = str(a.name); a.initBalance = toNum(a.initBalance); a.createdAt = toNum(a.createdAt); if (a.budget != null) a.budget = Math.max(0, toNum(a.budget)); return a; }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 
   function periodStart(d, sd) {
@@ -290,7 +302,9 @@
     lastMain: "home",
     cursor: periodStart(now, 1),
     startDay: 1,
-    budget: 0,
+    budget: 0,          // 以前の「1か月の予算」。口座ごとの予算を保存すると0になる
+    fixed: [],          // 毎月の固定費
+    fixedNote: null,    // 自動で記録した固定費のお知らせ
     statsCursor: null,
     loaded: false,
     loadError: "",
@@ -298,7 +312,7 @@
     addType: "expense",  // 最後に選んだ種類を記憶する
     editingId: null,
     searchQuery: "",
-    snaps: [],          // アプリ内の自動バックアップ（新しい順）
+    trash: [],          // ごみ箱 {tx, at}（新しい順）
     lastExport: 0,      // 最後にファイルへ保存した時刻
     remindOff: "",
     calExclude: [],     // カレンダーの支出合計に含めない口座のid（新しい口座は自動で含まれる）
@@ -306,11 +320,15 @@
     calMonth: null,     // 検索タブのカレンダーで見ている月（1日）
     calDay: todayStr()  // 選択中の日。未選択は ""
   };
-  var MAIN_KEYS = ["home", "history"];
+  var MAIN_KEYS = ["home", "history", "trash"];
 
   function accById(id) { return state.accounts.find(function (a) { return a.id === id; }); }
   function accName(id) { var a = accById(id); return a ? a.name : "（削除済み）"; }
   function nextOrder() { return state.accounts.reduce(function (m, a) { return Math.max(m, (typeof a.order === "number" ? a.order : -1) + 1); }, 0); }
+  // 借金は内部ではマイナスの残高。画面では「借りている額」としてプラスで見せる
+  function shownBal(a, v) { return a && a.type === "loan" ? 0 - (v || 0) : (v || 0); }
+  function adjAmt(t) { return shownBal(accById(t.toId), t.amount); }
+  function isLoan(id) { var a = accById(id); return !!a && a.type === "loan"; }
   function accsOfType(t) { return state.accounts.filter(function (a) { return a.type === t; }); }
   function nonCardAccs() { return state.accounts.filter(function (a) { return a.type !== "card"; }); }
   function assetAccs() { return state.accounts.filter(function (a) { return a.type === "bank" || a.type === "cash" || a.type === "emoney"; }); }
@@ -354,15 +372,15 @@
     });
     return map;
   }
-  function walletTotal(bal) {
-    var s = 0;
-    state.accounts.forEach(function (a) { if (a.wallet && !a.hidden && a.type !== "card") s += (bal[a.id] || 0); });
-    return s;
-  }
-  function periodVarExpense() {
+  // 予算を付けられる口座（借金は除く）
+  function budgetAccs() { return state.accounts.filter(function (a) { return a.type !== "loan"; }); }
+  function accBudgetSum(list) { return list.reduce(function (n, a) { return n + (a.budget || 0); }, 0); }
+  // 変動費の予算 ＝ 口座ごとの予算の合計。まだ分けていない間は、以前の「1か月の予算」をそのまま使う
+  function totalBudget() { return accBudgetSum(budgetAccs()) || state.budget; }
+  function periodVarExpense(accId) {
     var start = periodStart(new Date(), state.startDay), end = periodEnd(start, state.startDay), s = 0; // 履歴で見ている月に関係なく、常に今の期間
     state.txs.forEach(function (t) {
-      if (t.type === "expense" && !t.fixed && t.date) {
+      if (t.type === "expense" && !t.fixed && t.date && (!accId || t.fromId === accId)) {
         var dt = dateFromISO(t.date);
         if (dt >= start && dt < end) s += (t.amount || 0);
       }
@@ -389,7 +407,7 @@
   /* ---------- DOM ---------- */
   var root = document.getElementById("root");
   var secBtns = {}, tabBtns = {};
-  var scrollTabEl, homeEl, histNav, histList, addArea;
+  var scrollTabEl, homeEl, trashEl, histNav, histList, addArea;
   var searchEl, searchInput, clearBtn, searchResults, statsEl, settingsEl;
 
   function buildShell() {
@@ -411,7 +429,7 @@
     col.appendChild(header);
 
     scrollTabEl = el('<div class="scrolltab"></div>');
-    [["home","ホーム"],["history","履歴"]].forEach(function (p) {
+    [["home","ホーム"],["history","履歴"],["trash","ごみ箱"]].forEach(function (p) {
       var b = el('<button class="tab">' + p[1] + '</button>');
       b.onclick = function () { if (state.loaded) setActive(p[0]); };
       tabBtns[p[0]] = b; scrollTabEl.appendChild(b);
@@ -432,6 +450,8 @@
     hist.style.display = "none";
     col.appendChild(hist);
     homeEl._histWrap = hist;
+    trashEl = el('<div style="display:none"></div>');
+    col.appendChild(trashEl);
 
     // 検索ページ
     searchEl = el('<div style="display:none"></div>');
@@ -464,7 +484,7 @@
   // 開いたまま日付が変わったら、日付と「今月」を更新する
   function checkDay() {
     if (document.visibilityState !== "visible" || shownDay === todayStr() || root.querySelector(".formpad input")) return;
-    shownDay = todayStr(); renderDate(); snapshot().catch(function () {});
+    shownDay = todayStr(); renderDate(); autoFixed();
     state.cursor = periodStart(new Date(), state.startDay); state.statsCursor = null; state.calMonth = null; state.calDay = todayStr();
     renderView();
   }
@@ -472,9 +492,9 @@
 
   function closeForms() { state.adding = false; state.editingId = null; }
   function setActive(key) {
-    closeForms(); acctFormOpen = null; acctDraft = null;
+    closeForms(); acctFormOpen = null; acctDraft = null; fixedOpen = null;
     state.active = key; syncIfStale();
-    if (MAIN_KEYS.indexOf(key) >= 0) state.lastMain = key;
+    if (key === "home" || key === "history") state.lastMain = key; // ごみ箱は覚えない
     renderView();
   }
 
@@ -485,7 +505,8 @@
       return;
     }
     scrollTabEl.style.display = isMain ? "" : "none";
-    addArea.style.display = isMain ? "" : "none";
+    addArea.style.display = isMain && state.active !== "trash" ? "" : "none";
+    trashEl.style.display = state.active === "trash" ? "" : "none";
     homeEl.style.display = state.active === "home" ? "" : "none";
     homeEl._histWrap.style.display = state.active === "history" ? "" : "none";
     searchEl.style.display = state.active === "search" ? "" : "none";
@@ -498,7 +519,8 @@
     secBtns.settings.classList.toggle("active", state.active === "settings");
     if (isMain) MAIN_KEYS.forEach(function (k) { tabBtns[k].classList.toggle("active", k === state.active); });
 
-    if (isMain) { renderAddArea(); if (state.active === "home") renderHome(); else renderHistory(); }
+    if (state.active === "trash") renderTrash();
+    else if (isMain) { renderAddArea(); if (state.active === "home") renderHome(); else renderHistory(); }
     else if (state.active === "search") renderSearchResults();
     else if (state.active === "stats") renderStats();
     else if (state.active === "settings") renderSettings();
@@ -551,13 +573,6 @@
     return sel;
   }
 
-  // iPhoneの数字キーボードには「−」が無いので、貸し借りは向きを選んで入力する
-  function loanDirSelect(v) {
-    var sel = el('<select class="fsel"><option value="1">貸している</option><option value="-1">借りている</option></select>');
-    sel.value = v < 0 ? "-1" : "1";
-    return sel;
-  }
-
   function buildTxForm(opts) {
     var type = opts.type, tx = opts.tx;
     var wrap = el('<div></div>');
@@ -582,10 +597,10 @@
     }
     wrap.appendChild(row1);
 
-    var fromSel = null, toSel = null, catInp = null, fixedChk = null, impChk = null, actualInp = null, adjNote = null, dirSel = null;
+    var fromSel = null, toSel = null, catInp = null, fixedChk = null, impChk = null, actualInp = null, adjNote = null;
     function adjActual() {
       var a = accById(toSel.value), v = parseAmount(actualInp.value);
-      return a && a.type === "loan" ? Math.abs(v) * (+dirSel.value) : v;
+      return a && a.type === "loan" ? 0 - v : v;
     }
 
     function fieldRow(label, node) {
@@ -601,6 +616,7 @@
       toSel = accSelect(nonCardAccs(), tx ? tx.toId : "", "入金先の口座");
       wrap.appendChild(fieldRow("出金元", fromSel));
       wrap.appendChild(fieldRow("入金先（チャージ先）", toSel));
+      if (accsOfType("loan").length) wrap.appendChild(el('<p class="fnote">お金を借りたときは出金元に、返したときは入金先に、借金の口座を選びます。</p>'));
     } else if (type === "expense") {
       fromSel = accSelect(state.accounts, tx ? tx.fromId : "", "支払いに使った口座");
       wrap.appendChild(fieldRow("支払い", fromSel));
@@ -631,26 +647,24 @@
       if (!tx) {
         actualInp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="0" />');
         var actRow = fieldRow("実際の残高", actualInp);
-        dirSel = loanDirSelect(0);
-        var dirRow = fieldRow("貸し借りの向き", dirSel);
-        wrap.appendChild(dirRow); wrap.appendChild(actRow);
+        wrap.appendChild(actRow);
         adjNote = el('<p class="fnote"></p>');
         wrap.appendChild(adjNote);
         var updAdj = function () {
           var a = accById(toSel.value), at = a ? a.type : "";
-          dirRow.style.display = at === "loan" ? "" : "none";
-          actRow.querySelector(".flabel").textContent = at === "card" ? "実際の未払い額" : (at === "loan" ? "実際に残っている額" : "実際の残高");
+
+          actRow.querySelector(".flabel").textContent = at === "card" ? "実際の未払い額" : (at === "loan" ? "実際の借金の残り" : "実際の残高");
           if (!a) { adjNote.textContent = ""; return; }
           var cur = bal[a.id] || 0;
-          adjNote.textContent = "現在の記録 " + (at === "loan" && cur ? (cur > 0 ? "貸し " : "借り ") + yen(Math.abs(cur)) : yen(cur)) + (actualInp.value !== "" ? (" → 調整 " + yenSigned(adjActual() - cur)) : "");
+          adjNote.textContent = "現在の記録 " + yen(shownBal(a, cur)) + (actualInp.value !== "" ? (" → 調整 " + yenSigned(shownBal(a, adjActual() - cur))) : "");
         };
-        toSel.addEventListener("change", function () { if ((bal[toSel.value] || 0) < 0) dirSel.value = "-1"; else dirSel.value = "1"; updAdj(); });
-        dirSel.addEventListener("change", updAdj);
+        toSel.addEventListener("change", updAdj);
+
         actualInp.addEventListener("input", updAdj);
         updAdj();
       } else {
         toSel.disabled = true; // 口座だけ変えると差額の意味が変わるため固定
-        wrap.appendChild(el('<p class="fnote">調整額：' + yenSigned(tx.amount) + '（金額の変更はこの記録を削除して調整し直してください）</p>'));
+        wrap.appendChild(el('<p class="fnote">調整額：' + yenSigned(adjAmt(tx)) + '（金額の変更はこの記録を削除して調整し直してください）</p>'));
       }
     }
 
@@ -720,7 +734,7 @@
     var bal = balances();
 
     if (!state.accounts.length) {
-      var g = el('<div class="card"><div class="formpad"><p class="confirmtext">まず「設定」から口座（銀行・現金・電子マネー・カード・貸し借り）を追加して、現在の残高を入れてください。</p></div></div>');
+      var g = el('<div class="card"><div class="formpad"><p class="confirmtext">まず「設定」から口座（銀行・現金・電子マネー・カード・借金）を追加して、現在の残高を入れてください。</p></div></div>');
       var gb = el('<button class="sbtn" style="margin:0 16px 14px;width:calc(100% - 32px)">設定を開く</button>');
       gb.onclick = function () { setActive("settings"); };
       g.appendChild(gb);
@@ -728,41 +742,54 @@
       return;
     }
 
+    if (state.fixedNote) {
+      var nc = el('<div class="card"><div style="padding:12px 16px"><p class="confirmtext" style="margin:0 0 10px">固定費を自動で記録しました。<br>' + state.fixedNote.map(esc).join("<br>") + '</p></div></div>');
+      var nb = el('<button class="sbtn" style="width:100%">確認しました</button>');
+      nb.onclick = function () { state.fixedNote = null; nc.remove(); };
+      nc.firstChild.appendChild(nb); homeEl.appendChild(nc);
+    }
     var remind = remindCard(); if (remind) homeEl.appendChild(remind);
 
     // 変動費予算（変動費で減る）／なければ残高
-    var wallets = state.accounts.filter(function (a) { return a.wallet && !a.hidden && a.type !== "card"; });
     var wcard = el('<div class="card"></div>');
     var wpad = el('<div class="cardpad"></div>');
     var wbar = el('<div class="bar" style="min-height:42px;background:#b3d98f"></div>');
     var wbody = el('<div class="body"></div>');
-    var walletBal = walletTotal(bal);
-    if (state.budget > 0) {
-      var spent = periodVarExpense();
-      var left = state.budget - spent;
+    var tb = totalBudget();
+    if (tb > 0) {
+      var spent = periodVarExpense(), left = tb - spent;
+      var gauge = function (rest, total) {
+        var pct = Math.max(0, Math.min(100, Math.round(rest / total * 100)));
+        var g = el('<div class="budgetbar"><div style="width:' + pct + '%"></div></div>');
+        if (rest <= 0) g.firstChild.style.background = "#f3a8b8";
+        else if (rest / total < 0.2) g.firstChild.style.background = "#f5c19a";
+        return g;
+      };
       wbody.appendChild(el('<div class="seclbl" style="margin:0 0 6px">変動費予算のこり</div>'));
-      wbody.appendChild(el('<div class="total">' + yen(left) + '<small>/ 予算 ' + yen(state.budget) + '</small></div>'));
-      var pct = Math.max(0, Math.min(100, Math.round(left / state.budget * 100)));
-      var barI = el('<div class="budgetbar"><div style="width:' + pct + '%"></div></div>');
-      if (left <= 0) barI.querySelector("div").style.background = "#f3a8b8";
-      else if (left / state.budget < 0.2) barI.querySelector("div").style.background = "#f5c19a";
-      wbody.appendChild(barI);
-      wbody.appendChild(el('<div class="subnote">このサイクルの変動費 ' + yen(spent) + (wallets.length ? '　｜　対象口座の残高 ' + yen(walletBal) : '') + '</div>'));
-    } else {
-      wbody.appendChild(el('<div class="seclbl" style="margin:0 0 6px">変動費のこり</div>'));
-      if (!wallets.length) {
-        wbody.appendChild(el('<p class="confirmtext" style="margin:0">設定で予算を決めると、変動費で減るバーを表示します。口座編集の「変動費に含める」で残高合計も出せます。</p>'));
-      } else {
-        wbody.appendChild(el('<div class="total">' + yen(walletBal) + '</div>'));
-        wbody.appendChild(el('<div class="subnote">' + wallets.map(function (a) { return esc(a.name) + " " + yen(bal[a.id] || 0); }).join("　") + '</div>'));
+      wbody.appendChild(el('<div class="total">' + yen(left) + '<small>/ 予算 ' + yen(tb) + '</small></div>'));
+      wbody.appendChild(gauge(left, tb));
+      wbody.appendChild(el('<div class="subnote">このサイクルの変動費 ' + yen(spent) + '</div>'));
+      var bAccs = budgetAccs().filter(function (a) { return a.budget > 0; });
+      if (bAccs.length) {
+        var bl = el('<div class="breakline"></div>'), inSum = 0;
+        bAccs.forEach(function (a) {
+          var sp = periodVarExpense(a.id), rest = a.budget - sp; inSum += sp;
+          var it = el('<div class="accbud"><div class="bdrow"><span class="bdname">' + esc(a.name) + '</span><span class="bdamt">' + yen(rest) + '<small> / ' + yen(a.budget) + '</small></span></div></div>');
+          it.appendChild(gauge(rest, a.budget)); bl.appendChild(it);
+        });
+        if (spent - inSum > 0) bl.appendChild(el('<div class="subnote" style="margin-top:8px">予算のない口座の変動費 ' + yen(spent - inSum) + ' も合計から引いています</div>'));
+        wbody.appendChild(bl);
       }
+    } else {
+      wbody.appendChild(el('<div class="seclbl" style="margin:0 0 6px">変動費の予算</div>'));
+      wbody.appendChild(el('<p class="confirmtext" style="margin:0">設定で口座ごとの予算を決めると、変動費で減るバーを表示します。</p>'));
     }
     wpad.appendChild(wbar); wpad.appendChild(wbody); wcard.appendChild(wpad);
     homeEl.appendChild(wcard);
 
     // 口座残高（種類ごと）
     ACCTYPES.forEach(function (at) {
-      var list = accsOfType(at.key).filter(function (a) { return !a.hidden; });
+      var list = accsOfType(at.key);
       if (!list.length) return;
       var card = el('<div class="card"></div>');
       var pad = el('<div class="cardpad"></div>');
@@ -773,14 +800,8 @@
       list.forEach(function (a) {
         var row = el('<div class="accrow"></div>');
         row.appendChild(el('<span class="accname">' + esc(a.name) + '</span>'));
-        if (a.wallet && a.type !== "card") row.appendChild(el('<span class="wtag">変動費</span>'));
         var v = bal[a.id] || 0;
-        if (at.key === "loan" && v !== 0) {
-          row.appendChild(el('<span class="rtag2" style="margin-left:auto;flex-shrink:0;background:' + (v > 0 ? "rgba(179,217,143,0.45)" : "rgba(243,176,212,0.45)") + '">' + (v > 0 ? "貸し" : "借り") + '</span>'));
-          row.appendChild(el('<span class="accbal" style="margin-left:8px">' + yen(Math.abs(v)) + '</span>'));
-        } else {
-          row.appendChild(el('<span class="accbal">' + yen(v) + '</span>'));
-        }
+        row.appendChild(el('<span class="accbal">' + yen(shownBal(a, v)) + '</span>'));
         body.appendChild(row);
         if (a.type === "card" && a.payDay) {
           body.appendChild(el('<div class="subnote">毎月' + a.payDay + '日ごろ引き落とし' + (a.payFrom ? '（' + esc(accName(a.payFrom)) + '）' : '') + '</div>'));
@@ -847,9 +868,10 @@
     top.appendChild(tag);
     if (t.type === "expense" && t.fixed) top.appendChild(el('<span class="rtag2">固定</span>'));
     if (t.type === "expense" && t.important) top.appendChild(el('<span class="rtag2">★</span>'));
+    if (t.type === "transfer" && isLoan(t.fromId) !== isLoan(t.toId)) top.appendChild(el('<span class="rtag2">' + (isLoan(t.fromId) ? "借入" : "返済") + '</span>'));
     top.appendChild(el('<span class="rdate">' + (opts && opts.fullDate ? fmtDateFull(t.date) : fmtDate(t.date)) + '</span>'));
     top.appendChild(el('<div class="grow"></div>'));
-    var amtStr = t.type === "adjust" ? yenSigned(t.amount) : yen(t.amount);
+    var amtStr = t.type === "adjust" ? yenSigned(adjAmt(t)) : yen(t.amount);
     top.appendChild(el('<span class="ramt">' + amtStr + '</span>'));
     if (opts && opts.onEdit) {
       var eb = el('<button class="editbtn">編集</button>');
@@ -896,9 +918,9 @@
           },
           onCancel: function () { state.editingId = null; renderHistory(); },
           onDelete: function () {
-            if (!confirm(fmtDate(t.date) + "　" + txTypeOf(t.type).label + "　" + (t.type === "adjust" ? yenSigned(t.amount) : yen(t.amount)) + "\nこの記録を削除しますか？")) return;
-            dbDel(TX, t.id).then(function () {
-              state.txs = state.txs.filter(function (x) { return x.id !== t.id; });
+            var rest = [{ tx: t, at: Date.now() }].concat(state.trash);
+            runWrite([TX, META], function (x) { x.objectStore(TX).delete(t.id); x.objectStore(META).put({ key: "trash", value: rest }); }).then(function () {
+              state.trash = rest; state.txs = state.txs.filter(function (x) { return x.id !== t.id; });
               state.editingId = null; renderView();
             }).catch(function () {});
           }
@@ -910,6 +932,34 @@
       }
     });
   }
+
+  /* ---------- ごみ箱 ---------- */
+  function renderTrash() {
+    trashEl.innerHTML = "";
+    if (!state.trash.length) { trashEl.appendChild(el('<div class="empty">ごみ箱は空です。</div>')); return; }
+    var head = el('<div class="trashhead"><span class="note" style="padding:0">削除した記録です。「復元」で元に戻せます。</span></div>');
+    var all = el('<button class="editbtn">ごみ箱を空にする</button>');
+    all.onclick = function () { if (confirm("ごみ箱の記録" + state.trash.length + "件を完全に削除します。元に戻せません。")) saveTrash([]); };
+    head.appendChild(all); trashEl.appendChild(head);
+    state.trash.forEach(function (x) {
+      var card = txCard(x.tx, { fullDate: true }), row = el('<div class="trashbtns"></div>');
+      var d = new Date(x.at);
+      row.appendChild(el('<span class="subnote" style="margin:0 auto 0 0">' + (d.getMonth() + 1) + "/" + d.getDate() + ' に削除</span>'));
+      var back = el('<button class="editbtn">復元</button>'), gone = el('<button class="editbtn">完全に削除</button>');
+      var rest = function () { return state.trash.filter(function (y) { return y !== x; }); };
+      back.onclick = function () {
+        back.disabled = true;
+        var list = rest();
+        runWrite([TX, META], function (t) { t.objectStore(TX).put(x.tx); t.objectStore(META).put({ key: "trash", value: list }); }).then(function () {
+          state.trash = list; state.txs = state.txs.filter(function (t) { return t.id !== x.tx.id; }).concat([x.tx]); renderView();
+        }, function () { back.disabled = false; });
+      };
+      gone.onclick = function () { if (confirm("この記録を完全に削除します。元に戻せません。")) saveTrash(rest()); };
+      row.appendChild(back); row.appendChild(gone);
+      card.querySelector(".body").appendChild(row); trashEl.appendChild(card);
+    });
+  }
+  function saveTrash(list) { return dbSetMeta("trash", list).then(function () { state.trash = list; renderView(); }, function () {}); }
 
   /* ---------- 検索 ---------- */
   function renderSearchResults() {
@@ -954,9 +1004,12 @@
   }
   // 1日あたりの予算 ＝ 月の予算 ÷ その日を含む期間の日数（月の区切りに合わせる）
   function dayBudget(iso) {
-    if (!(state.budget > 0)) return 0;
+    var accs = budgetAccs(), total = accBudgetSum(accs)
+      ? accBudgetSum(accs.filter(function (a) { return state.calExclude.indexOf(a.id) < 0; })) // カレンダーで外した口座の予算は含めない
+      : state.budget;
+    if (!(total > 0)) return 0;
     var st = periodStart(dateFromISO(iso), state.startDay);
-    return state.budget / Math.round((periodEnd(st, state.startDay) - st) / 86400000);
+    return total / Math.round((periodEnd(st, state.startDay) - st) / 86400000);
   }
   // 予算と比べるのは変動費だけ（固定費は、合計に含める設定でも比べない）
   function overBudget(iso, list) {
@@ -1009,7 +1062,7 @@
       grid.appendChild(c);
     })(d);
     card.appendChild(grid);
-    if (state.budget > 0) card.appendChild(el('<p class="calnote">1日の予算 ' + yen(Math.floor(dayBudget(state.calDay || isoOf(state.calMonth)))) + '　<u>金額に下線</u>＝変動費が予算を超えた日</p>'));
+    if (dayBudget(state.calDay || isoOf(state.calMonth)) > 0) card.appendChild(el('<p class="calnote">1日の予算 ' + yen(Math.floor(dayBudget(state.calDay || isoOf(state.calMonth)))) + '　<u>金額に下線</u>＝変動費が予算を超えた日</p>'));
     searchResults.appendChild(card);
 
     // 選んだ日の記録
@@ -1151,26 +1204,14 @@
   }
 
   /* ---------- バックアップ ---------- */
-  var DAY = 86400000, REMIND_DAYS = 7, SNAP_KEEP = 7;
+  var DAY = 86400000, REMIND_DAYS = 7;
   function backupObj() {
-    return { app: "kakeibo", version: 2, exportedAt: new Date().toISOString(), settings: { startDay: state.startDay, budget: state.budget, calExclude: state.calExclude, calFixed: state.calFixed }, accounts: state.accounts, txs: state.txs };
+    return { app: "kakeibo", version: 2, exportedAt: new Date().toISOString(), settings: { startDay: state.startDay, budget: state.budget, calExclude: state.calExclude, calFixed: state.calFixed, fixed: state.fixed }, accounts: state.accounts, txs: state.txs, trash: state.trash };
   }
   function exportData(host, after) {
     deliver(host, JSON.stringify(backupObj(), null, 2), "kakeibo-backup-" + todayStr() + ".json", "application/json", function () {
       state.lastExport = Date.now(); dbSetMeta("lastExport", state.lastExport); if (after) after();
     });
-  }
-  // 1日1回、アプリを開いたときにアプリの中へ控えを残す（直近7日分）
-  function snapshot(kind) {
-    if (!state.accounts.length && !state.txs.length) return Promise.resolve();
-    var key = "snap:" + (kind || "day:" + todayStr());
-    if (!kind && state.snaps.some(function (x) { return x.key === key; })) return Promise.resolve();
-    var row = { key: key, value: { at: Date.now(), data: JSON.stringify(backupObj()), accounts: state.accounts.length, txs: state.txs.length } };
-    var snaps = state.snaps.filter(function (x) { return x.key !== key; }).concat([row]).sort(function (a, b) { return b.value.at - a.value.at; });
-    var days = snaps.filter(function (x) { return x.key.indexOf("snap:day:") === 0; }), old = days.slice(SNAP_KEEP);
-    return runTx([META], "readwrite", function (t) {
-      var st = t.objectStore(META); st.put(row); old.forEach(function (x) { st.delete(x.key); });
-    }).then(function () { if (chan) chan.postMessage(1); state.snaps = snaps.filter(function (x) { return old.indexOf(x) < 0; }); });
   }
   function remindCard() {
     if (!state.txs.length || state.remindOff === todayStr()) return null;
@@ -1248,7 +1289,7 @@
         rows.map(function (r, i) { return '<row r="' + (i + 1) + '">' + r.map(function (v, c) { return cell(v, c, i + 1, heads.indexOf(i) >= 0); }).join("") + "</row>"; }).join("") + "</sheetData></worksheet>";
     }
     var rows = [["日付", "種類", "出金元・支払い", "入金先", "項目", "金額", "固定費", "重要", "メモ"]].concat(list.map(function (t) {
-      return [{ d: t.date }, txTypeOf(t.type).label, t.fromId ? accName(t.fromId) : "", t.toId ? accName(t.toId) : "", t.category || "", t.amount, t.fixed ? "固定費" : "", t.important ? "★" : "", t.memo || ""];
+      return [{ d: t.date }, txTypeOf(t.type).label, t.fromId ? accName(t.fromId) : "", t.toId ? accName(t.toId) : "", t.category || "", t.type === "adjust" ? adjAmt(t) : t.amount, t.fixed ? "固定費" : "", t.important ? "★" : "", t.memo || ""];
     }));
     var o = summarize(list);
     var sum = [["期間", slash(from) + "〜" + slash(to)], [], ["収入合計", o.income], ["支出合計", o.expense], ["　固定費", o.fixed], ["　変動費", o.variable], ["収支", o.income - o.expense], [], ["支出の項目", "金額"]].concat(o.cats);
@@ -1321,7 +1362,7 @@
       var n = Math.max(a.length, m.length);
       for (var i = 0; i < n; i++) { // 長いメモはページをまたいで続ける
         room(40, true);
-        if (i === 0) { put(slash(t.date), C.date, y, 20, INK); g.fillStyle = ty.color; g.fillRect(C.type, y - 17, 6, 20); put(ty.label, C.type + 16, y, 20, INK); put(t.type === "adjust" ? yenSigned(t.amount) : yen(t.amount), C.amt, y, 21, INK, true, true); }
+        if (i === 0) { put(slash(t.date), C.date, y, 20, INK); g.fillStyle = ty.color; g.fillRect(C.type, y - 17, 6, 20); put(ty.label, C.type + 16, y, 20, INK); put(t.type === "adjust" ? yenSigned(adjAmt(t)) : yen(t.amount), C.amt, y, 21, INK, true, true); }
         if (a[i]) put(a[i], C.acc, y, 20, INK);
         if (m[i]) put(m[i], C.memo, y, 20, SUB);
         y += 29;
@@ -1410,20 +1451,122 @@
     var txs = parsed.txs.filter(function (t) { return idOk(t) && txTypeOf(t.type) && validDate(t.date) && uniq(seenT, t); }).map(fixTx);
     var dropped = parsed.accounts.length + parsed.txs.length - accs.length - txs.length;
     if (!accs.length && !txs.length) { alert("このファイルには復元できる内容がありません。今のデータはそのままです。"); return; }
-    if ((dropped || state.accounts.length || state.txs.length) && !confirm("今あるデータはすべて、このバックアップの内容（口座" + accs.length + "件・記録" + txs.length + "件）に置き換わります。" + (dropped ? "\n読み取れない" + dropped + "件は復元されません。" : "") + "\n復元しますか？")) return;
-    snapshot("before").catch(function () {
-      if (!confirm("今の内容の控えを残せませんでした。このまま置き換えると、元に戻せません。続けますか？")) throw new Error("cancel");
-    }).then(function () { return dbReplaceAll(accs, txs); }).then(function () {
-      state.accounts = accs; state.txs = txs; state.statsCursor = null; acctFormOpen = null; acctDraft = null;
+    if ((dropped || state.accounts.length || state.txs.length) && !confirm("今あるデータはすべて、このバックアップの内容（口座" + accs.length + "件・記録" + txs.length + "件）に置き換わります。" + (dropped ? "\n読み取れない" + dropped + "件は復元されません。" : "") + "\nこの操作は取り消せません。復元しますか？")) return;
+    dbReplaceAll(accs, txs).then(function () {
+      state.accounts = accs; state.txs = txs; state.statsCursor = null; acctFormOpen = null; acctDraft = null; fixedOpen = null; state.fixedNote = null;
       ensureOrder(); sortAccounts();
       var st = parsed.settings || {};
       if (typeof st.startDay === "number" && st.startDay >= 1 && st.startDay <= 28) { state.startDay = st.startDay; dbSetMeta("startDay", st.startDay); }
-      if (typeof st.budget === "number" && st.budget >= 0) { state.budget = st.budget; dbSetMeta("budget", st.budget); }
+      state.budget = typeof st.budget === "number" && st.budget >= 0 ? st.budget : 0; dbSetMeta("budget", state.budget);
+      // ごみ箱：口座が残っていて、記録と重ならないものだけ
+      var tr = (Array.isArray(parsed.trash) ? parsed.trash : state.trash).filter(function (x) { return x && x.tx && idOk(x.tx) && txTypeOf(x.tx.type) && validDate(x.tx.date); }).map(function (x) { return { tx: fixTx(x.tx), at: toNum(x.at) }; })
+        .filter(function (x) { return !seenT[x.tx.id] && [x.tx.fromId, x.tx.toId].every(function (id) { return !id || accById(id); }); });
+      state.trash = tr; dbSetMeta("trash", tr).catch(function () {});
+      // 固定費の入っていない古いバックアップなら、今の設定のうち口座が残っているものを引き継ぐ
+      var fx = Array.isArray(st.fixed) ? st.fixed.filter(function (f) { return idOk(f) && f.name; }).map(fixFixed) : state.fixed.filter(function (f) { return accById(f.fromId); });
+      state.fixed = fx; dbSetMeta("fixed", fx).then(autoFixed);
       if (Array.isArray(st.calExclude)) { state.calExclude = st.calExclude.map(String); dbSetMeta("calExclude", state.calExclude); }
       if (typeof st.calFixed === "boolean") { state.calFixed = st.calFixed; dbSetMeta("calFixed", st.calFixed); }
       state.cursor = periodStart(new Date(), state.startDay);
       done(accs.length, txs.length);
     }).catch(function () {}); // 失敗時は元のデータのまま
+  }
+
+  /* ---------- 毎月の固定費 ---------- */
+  // {id, name, amount, day(1〜31。月の日数を超える日は月末), fromId, category, last(記録済みの最後の月)}
+  var fixedOpen = null; // "new" | 固定費のid | null
+  function fixedDayLabel(d) { return d >= 31 ? "月末" : d + "日"; }
+  function monthNo(d) { return d.getFullYear() * 12 + d.getMonth(); }
+  function fixedDate(no, day) {
+    var y = Math.floor(no / 12), m = no % 12;
+    return isoOf(new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate())));
+  }
+  // 引き落とし日が来た分を記録する。どの月まで記録したかを一緒に保存するので、
+  // 二重に付くことも、自分で消した記録が復活することもない
+  var fixedRunning = null;
+  function runFixed() {
+    if (fixedRunning) return fixedRunning;
+    var today = todayStr(), cur = monthNo(new Date()), add = [], next = state.fixed.map(function (f) {
+      f = Object.assign({}, f);
+      if (!accById(f.fromId)) return f;
+      for (var n = Math.max(f.last + 1, cur - 35); n <= cur; n++) {
+        var date = fixedDate(n, f.day);
+        if (date > today) break;
+        var id = "fx-" + f.id + "-" + n;
+        if (!state.txs.some(function (t) { return t.id === id; })) add.push({ id: id, type: "expense", fromId: f.fromId, amount: f.amount, category: f.category || f.name, fixed: true, important: false, date: date, memo: f.category && f.category !== f.name ? f.name : "", createdAt: Date.now() + add.length });
+        f.last = n;
+      }
+      return f;
+    });
+    if (!next.some(function (f, i) { return f.last !== state.fixed[i].last; })) return Promise.resolve([]);
+    fixedRunning = runWrite([TX, META], function (t) {
+      add.forEach(function (x) { t.objectStore(TX).put(x); }); t.objectStore(META).put({ key: "fixed", value: next });
+    }).then(function () {
+      fixedRunning = null; state.fixed = next; state.txs = state.txs.concat(add); return add;
+    }, function (e) { fixedRunning = null; throw e; });
+    return fixedRunning;
+  }
+  function autoFixed() { // 起動時・日付が変わったとき
+    runFixed().then(function (add) {
+      if (!add.length) return;
+      state.fixedNote = add.map(function (t) { return fmtDate(t.date) + " " + (t.memo || t.category) + " " + yen(t.amount); });
+      if (!root.querySelector(".formpad input")) renderView();
+    }).catch(function () {});
+  }
+  function saveFixedList(list) { return dbSetMeta("fixed", list).then(function () { state.fixed = list; }); }
+  function fixFixed(f) { f.id = str(f.id); f.name = str(f.name); f.category = str(f.category); f.fromId = str(f.fromId); f.amount = Math.max(0, toNum(f.amount)); f.day = Math.min(31, Math.max(1, toNum(f.day))); f.last = toNum(f.last); return f; }
+
+  function fixedForm(f) {
+    var card = el('<div class="card"></div>'), pad = el('<div class="formpad"></div>'), cur = monthNo(new Date());
+    pad.appendChild(el('<div class="seclbl" style="margin:0 0 10px">' + (f ? "固定費を編集" : "固定費を追加") + '</div>'));
+    function field(label, node) { var x = el('<div class="ffield" style="margin-bottom:12px"><div class="flabel">' + label + '</div></div>'); x.appendChild(node); pad.appendChild(x); return x; }
+    var nameInp = el('<input class="finp" type="text" placeholder="例：家賃、スマホ代、サブスク" />');
+    var amtInp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="0" />');
+    var daySel = el('<select class="fsel"></select>');
+    for (var d = 1; d <= 31; d++) daySel.appendChild(el('<option value="' + d + '">' + (d === 31 ? "月末" : "毎月" + d + "日") + '</option>'));
+    var accSel = accSelect(state.accounts, f ? f.fromId : "", "支払い元を選ぶ");
+    var catInp = el('<input class="finp" type="text" list="catlist2" placeholder="空欄なら名前と同じ" />'), dl = el('<datalist id="catlist2"></datalist>');
+    usedCategories().forEach(function (c) { dl.appendChild(el('<option value="' + esc(c) + '"></option>')); });
+    if (f) { nameInp.value = f.name; amtInp.value = f.amount; daySel.value = f.day; catInp.value = f.category; }
+    else daySel.value = Math.min(31, new Date().getDate());
+    field("名前", nameInp); field("金額", amtInp); field("支払い日", daySel); field("支払い元", accSel);
+    field("統計の項目（任意）", catInp).appendChild(dl);
+    var startSel = null;
+    if (!f) {
+      startSel = el('<select class="fsel"><option value="0">今月分から記録する</option><option value="1">来月分から記録する</option></select>');
+      var touched = false, hint = el('<p class="fnote"></p>');
+      startSel.addEventListener("change", function () { touched = true; upd(); });
+      var upd = function () {
+        var date = fixedDate(cur, +daySel.value), past = date < todayStr();
+        if (!touched) startSel.value = past ? "1" : "0"; // もう過ぎた日なら、手で記録済みかもしれないので来月から
+        hint.textContent = startSel.value === "1" ? "最初の記録は " + fmtDate(fixedDate(cur + 1, +daySel.value)) + " です。" : (date <= todayStr() ? fmtDate(date) + " の分をすぐに記録します。" : "最初の記録は " + fmtDate(date) + " です。");
+      };
+      daySel.addEventListener("change", upd); field("開始", startSel); pad.appendChild(hint); upd();
+    } else pad.appendChild(el('<p class="fnote">変更は次の記録から反映されます。すでに記録された分は変わりません。</p>'));
+    var btns = el('<div class="fbtns"></div>');
+    if (f) {
+      var db = el('<button class="fbtn del">削除</button>');
+      db.onclick = function () {
+        if (!confirm("固定費「" + f.name + "」を削除しますか？\nすでに記録された分は残ります。")) return;
+        saveFixedList(state.fixed.filter(function (x) { return x.id !== f.id; })).then(function () { fixedOpen = null; renderSettings({ where: "fixed", text: "固定費を削除しました" }); }, function () {});
+      };
+      btns.appendChild(db);
+    }
+    var cb = el('<button class="fbtn cancel">キャンセル</button>'); cb.onclick = function () { fixedOpen = null; renderSettings(); }; btns.appendChild(cb);
+    var sb = el('<button class="fbtn save">保存</button>');
+    sb.onclick = function () {
+      var name = nameInp.value.trim(), amount = parseAmount(amtInp.value);
+      if (!name) { nameInp.focus(); return; }
+      if (amount <= 0) { amtInp.focus(); return; }
+      if (!accSel.value) { accSel.focus(); return; }
+      var v = { id: f ? f.id : uid(), name: name, amount: amount, day: +daySel.value, fromId: accSel.value, category: catInp.value.trim(), last: f ? f.last : cur - 1 + (+startSel.value) };
+      sb.disabled = true;
+      saveFixedList(f ? state.fixed.map(function (x) { return x.id === f.id ? v : x; }) : state.fixed.concat([v])).then(runFixed).then(function (add) {
+        fixedOpen = null; renderSettings({ where: "fixed", text: "固定費を保存しました" + (add.length ? "（" + add.map(function (t) { return fmtDate(t.date); }).join("、") + " の分を記録しました）" : "") });
+      }).catch(function () { sb.disabled = false; });
+    };
+    btns.appendChild(sb); pad.appendChild(btns); card.appendChild(pad);
+    return card;
   }
 
   function accountForm(acc) {
@@ -1449,24 +1592,11 @@
     nf.appendChild(nameInp); pad.appendChild(nf);
 
     var balInp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="0" />');
-    if (acc) balInp.value = acc.type === "loan" ? Math.abs(bal[acc.id] || 0) : (bal[acc.id] || 0);
-    var dirSel = loanDirSelect(acc ? (bal[acc.id] || 0) : 0);
-    var dirF = el('<div class="ffield" style="margin-bottom:12px"><div class="flabel">貸し借りの向き</div></div>');
-    dirF.appendChild(dirSel);
+    if (acc) balInp.value = shownBal(acc, bal[acc.id]);
     var balLbl = el('<div class="flabel">現在の残高</div>');
     var bf = el('<div class="ffield" style="margin-bottom:12px"></div>');
     bf.appendChild(balLbl);
-    bf.appendChild(balInp); pad.appendChild(dirF); pad.appendChild(bf);
-
-    var wl = el('<label class="fcheck" style="margin-bottom:12px"><input type="checkbox" />変動費に含める（残り予算の対象）</label>');
-    var walletChk = wl.querySelector("input");
-    if (acc && acc.wallet) walletChk.checked = true;
-    pad.appendChild(wl);
-
-    var hl = el('<label class="fcheck" style="margin-bottom:12px"><input type="checkbox" />ホームに表示しない（変動費の合計からも外れます）</label>');
-    var hiddenChk = hl.querySelector("input");
-    if (acc && acc.hidden) hiddenChk.checked = true;
-    pad.appendChild(hl);
+    bf.appendChild(balInp); pad.appendChild(bf);
 
     // カード用の設定
     var cardOpts = el('<div></div>');
@@ -1483,14 +1613,13 @@
     function syncType() {
       var t = typeSel.value;
       cardOpts.style.display = t === "card" ? "" : "none";
-      wl.style.display = (t === "cash" || t === "emoney") ? "" : "none";
-      balLbl.textContent = t === "card" ? "現在の未払い額" : (t === "loan" ? "残っている額" : "現在の残高");
-      dirF.style.display = t === "loan" ? "" : "none";
-      nameInp.placeholder = t === "loan" ? "相手の名前（例：母、友人A）" : "例：〇〇銀行、自分の財布、PayPay";
+      balLbl.textContent = t === "card" ? "現在の未払い額" : (t === "loan" ? "現在の借金の残り" : "現在の残高");
+
+      nameInp.placeholder = t === "loan" ? "借りた先（例：母、〇〇カードローン）" : "例：〇〇銀行、自分の財布、PayPay";
     }
     if (acctDraft) {
-      nameInp.value = acctDraft[0]; balInp.value = acctDraft[1]; dirSel.value = acctDraft[2];
-      walletChk.checked = acctDraft[3]; hiddenChk.checked = acctDraft[4]; pdSel.value = acctDraft[5]; srcSel.value = acctDraft[6];
+      nameInp.value = acctDraft[0]; balInp.value = acctDraft[1]; 
+      pdSel.value = acctDraft[2]; srcSel.value = acctDraft[3];
       acctDraft = null;
     }
     typeSel.addEventListener("change", syncType);
@@ -1506,7 +1635,7 @@
       if (pos <= 0) up.setAttribute("disabled", "");
       if (pos >= state.accounts.length - 1) down.setAttribute("disabled", "");
       var move = function (dir) {
-        acctDraft = [nameInp.value, balInp.value, dirSel.value, walletChk.checked, hiddenChk.checked, pdSel.value, srcSel.value];
+        acctDraft = [nameInp.value, balInp.value, pdSel.value, srcSel.value];
         moveAccount(acc.id, dir);
       };
       up.onclick = function () { move(-1); };
@@ -1524,9 +1653,13 @@
           alert("この口座を使った記録があるため削除できません。先に該当の記録を削除してください。");
           return;
         }
-        if (!confirm("口座「" + acc.name + "」を削除しますか？")) return;
+        var fx = state.fixed.filter(function (f) { return f.fromId === acc.id; });
+        if (fx.length) { alert("毎月の固定費（" + fx.map(function (f) { return f.name; }).join("、") + "）の支払いに使っているため削除できません。先に固定費の支払い先を変えてください。"); return; }
+        var keep = state.trash.filter(function (x) { return x.tx.fromId !== acc.id && x.tx.toId !== acc.id; }), lost = state.trash.length - keep.length;
+        if (!confirm("口座「" + acc.name + "」を削除しますか？" + (lost ? "\nごみ箱にある、この口座の記録" + lost + "件も完全に削除されます。" : ""))) return;
         var linked = state.accounts.filter(function (a) { return a.payFrom === acc.id; }).map(function (a) { return Object.assign({}, a, { payFrom: null }); });
-        runWrite([ACC], function (t) { t.objectStore(ACC).delete(acc.id); linked.forEach(function (a) { t.objectStore(ACC).put(a); }); }).then(function () {
+        runWrite([ACC, META], function (t) { t.objectStore(META).put({ key: "trash", value: keep }); t.objectStore(ACC).delete(acc.id); linked.forEach(function (a) { t.objectStore(ACC).put(a); }); }).then(function () {
+          state.trash = keep;
           state.accounts = state.accounts.filter(function (a) { return a.id !== acc.id; }).map(function (a) { return linked.find(function (x) { return x.id === a.id; }) || a; });
           acctFormOpen = null; renderSettings();
         }).catch(function () {});
@@ -1542,19 +1675,17 @@
       if (!name) { nameInp.focus(); return; }
       var t = typeSel.value;
       var entered = parseAmount(balInp.value);
-      if (t === "loan") entered = Math.abs(entered) * (+dirSel.value);
+      if (t === "loan") entered = 0 - entered;
       if (!isNew && balInp.value === "") entered = bal[acc.id] || 0; // 空欄なら残高は変えない
       var a;
       if (isNew) {
-        a = { id: uid(), name: name, type: t, initBalance: entered, wallet: (t === "cash" || t === "emoney") ? walletChk.checked : false, hidden: hiddenChk.checked, order: nextOrder(), createdAt: Date.now() };
+        a = { id: uid(), name: name, type: t, initBalance: entered, order: nextOrder(), createdAt: Date.now() };
         if (t === "card") { a.payDay = pdSel.value ? parseInt(pdSel.value, 10) : null; a.payFrom = srcSel.value || null; }
       } else {
         var cur = bal[acc.id] || 0;
         a = Object.assign({}, acc);
         a.name = name;
         a.initBalance = (acc.initBalance || 0) + (entered - cur); // 入力残高に合わせて補正
-        a.wallet = (acc.type === "cash" || acc.type === "emoney") ? walletChk.checked : false;
-        a.hidden = hiddenChk.checked;
         if (acc.type === "card") { a.payDay = pdSel.value ? parseInt(pdSel.value, 10) : null; a.payFrom = srcSel.value || null; }
       }
       sb.disabled = true;
@@ -1590,9 +1721,7 @@
         }
         row.appendChild(el('<span class="rtag2">' + accTypeOf(a.type).label + '</span>'));
         row.appendChild(el('<span class="accname">' + esc(a.name) + '</span>'));
-        if (a.wallet && a.type !== "card") row.appendChild(el('<span class="wtag">変動費</span>'));
-        if (a.hidden) row.appendChild(el('<span class="rtag2" style="background:#00000008">非表示</span>'));
-        row.appendChild(el('<span class="accbal" style="font-size:12px">' + yen(bal[a.id] || 0) + '</span>'));
+        row.appendChild(el('<span class="accbal" style="font-size:12px">' + yen(shownBal(a, bal[a.id])) + '</span>'));
         if (editing) {
           row.appendChild(el('<span class="rtag2" style="margin-left:8px;background:rgba(179,217,143,0.5)">編集中</span>'));
         } else {
@@ -1617,29 +1746,67 @@
       settingsEl.appendChild(ab);
     }
 
-    // 変動費の予算
+    // 変動費の予算（口座ごと）
     settingsEl.appendChild(el('<p class="seclbl">変動費の予算</p>'));
-    var bcard2 = el('<div class="card"></div>');
-    var bpad2 = el('<div style="padding:14px 16px"></div>');
-    var brow2 = el('<div style="display:flex;align-items:center;gap:8px"></div>');
-    brow2.appendChild(el('<span style="font-size:13px;color:#2d2a3a">1か月</span>'));
-    var bInp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="0" style="width:120px;flex:none" />');
-    if (state.budget > 0) bInp.value = state.budget;
-    brow2.appendChild(bInp);
-    brow2.appendChild(el('<span style="font-size:13px;color:#2d2a3a">円</span>'));
-    var bsave = el('<button class="editbtn" style="margin-left:auto">保存</button>');
-    bsave.onclick = function () {
-      var v = Math.max(0, parseAmount(bInp.value));
-      dbSetMeta("budget", v).then(function () {
-        state.budget = v; renderSettings({ where: "budget", text: v > 0 ? "予算を保存しました" : "予算をオフにしました" });
-      }, function () {});
-    };
-    brow2.appendChild(bsave);
-    bpad2.appendChild(brow2);
-    bpad2.appendChild(el('<p class="note" style="padding:8px 0 0">記録した「変動費（固定費チェックなしの支出）」を、月の区切りごとにこの予算から差し引いてホームのバーに表示します。固定費や記録していない支出は差し引きません。検索タブのカレンダーでは、日数で割った1日の予算を超えた日の金額に下線が付きます。0にすると予算の表示をオフにします。</p>'));
-    bcard2.appendChild(bpad2);
-    settingsEl.appendChild(bcard2);
+    var bcard2 = el('<div class="card"></div>'), bpad2 = el('<div style="padding:12px 16px 14px"></div>');
+    var bAccs = budgetAccs(), bInps = [];
+    if (!bAccs.length) bpad2.appendChild(el('<p class="note" style="padding:0">口座を追加すると、口座ごとに1か月の予算を決められます。</p>'));
+    else {
+      bpad2.appendChild(el('<div class="flabel">口座ごとの1か月の予算</div>'));
+      var bsum = el('<span class="bdamt" style="font-size:14px"></span>');
+      var showSum = function () { bsum.textContent = yen(bInps.reduce(function (n, x) { return n + Math.max(0, parseAmount(x.value)); }, 0)); };
+      bAccs.forEach(function (a) {
+        var row = el('<label class="budrow"><span class="accname">' + esc(a.name) + '</span><span class="rtag2">' + accTypeOf(a.type).label + '</span></label>');
+        var inp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="なし" />');
+        if (a.budget > 0) inp.value = a.budget;
+        inp.addEventListener("input", showSum); bInps.push(inp);
+        row.appendChild(inp); row.appendChild(el('<span class="budyen">円</span>')); bpad2.appendChild(row);
+      });
+      showSum();
+      var brow2 = el('<div class="bdrow breakline" style="align-items:center"><span class="bdname" style="margin-right:auto">合計（変動費の予算）</span></div>');
+      var bsave = el('<button class="editbtn">保存</button>');
+      bsave.onclick = function () {
+        var list = bAccs.map(function (a, i) { return Object.assign({}, a, { budget: Math.max(0, parseAmount(bInps[i].value)) }); });
+        bsave.disabled = true;
+        runWrite([ACC, META], function (t) {
+          list.forEach(function (a) { t.objectStore(ACC).put(a); });
+          t.objectStore(META).put({ key: "budget", value: 0 }); // 以前の「1か月の予算」は役目を終える
+        }).then(function () {
+          state.budget = 0;
+          state.accounts = state.accounts.map(function (a) { return list.find(function (x) { return x.id === a.id; }) || a; });
+          renderSettings({ where: "budget", text: totalBudget() > 0 ? "予算を保存しました（合計 " + yen(totalBudget()) + "）" : "予算をオフにしました" });
+        }, function () { bsave.disabled = false; });
+      };
+      brow2.appendChild(bsum); brow2.appendChild(bsave); bpad2.appendChild(brow2);
+      if (state.budget > 0 && !accBudgetSum(bAccs)) bpad2.appendChild(el('<p class="note" style="padding:4px 0 0;color:#b06b6b">今は、以前に決めた ' + yen(state.budget) + ' を予算として使っています。口座ごとに入力して保存すると、その合計に切り替わります。</p>'));
+      bpad2.appendChild(el('<p class="note" style="padding:6px 0 0">変動費（固定費チェックなしの支出）を、支払った口座の予算と合計の両方から引きます。検索タブのカレンダーでは、合計を日数で割った1日の予算を超えた日の金額に下線が付きます。すべて空欄にすると予算の表示をオフにします。</p>'));
+    }
+    bcard2.appendChild(bpad2); settingsEl.appendChild(bcard2);
     if (msg && msg.where === "budget") settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
+
+    // 毎月の固定費
+    settingsEl.appendChild(el('<p class="seclbl">毎月の固定費</p>'));
+    if (state.fixed.length) {
+      var fcard = el('<div class="card"></div>'), fpad = el('<div style="padding:10px 16px"></div>'), fsum = 0;
+      state.fixed.slice().sort(function (a, b) { return a.day - b.day; }).forEach(function (f) {
+        fsum += f.amount;
+        var row = el('<div class="accrow" style="align-items:center"><span class="fxday">' + fixedDayLabel(f.day) + '</span><span class="fxname"><span>' + esc(f.name) + '</span><small>' + esc(accName(f.fromId)) + '</small></span><span class="accbal" style="font-size:12px">' + yen(f.amount) + '</span></div>');
+        if (fixedOpen === f.id) row.appendChild(el('<span class="rtag2" style="margin-left:8px;background:rgba(179,217,143,0.5)">編集中</span>'));
+        else { var eb = el('<button class="editbtn" style="margin-left:8px">編集</button>'); eb.onclick = function () { fixedOpen = f.id; renderSettings(); }; row.appendChild(eb); }
+        fpad.appendChild(row);
+      });
+      fpad.appendChild(el('<div class="bdrow breakline" style="margin-top:6px"><span class="bdname">1か月の合計</span><span class="bdamt">' + yen(fsum) + '</span></div>'));
+      fcard.appendChild(fpad); settingsEl.appendChild(fcard);
+    }
+    if (fixedOpen) {
+      var fcur = state.fixed.find(function (f) { return f.id === fixedOpen; });
+      settingsEl.appendChild(fixedForm(fcur || null));
+    } else {
+      var fadd = el('<button class="addbtn">＋ 固定費を追加</button>');
+      fadd.onclick = function () { if (!state.accounts.length) { alert("先に、支払いに使う口座を追加してください。"); return; } fixedOpen = "new"; renderSettings(); };
+      settingsEl.appendChild(fadd);
+    }
+    if (msg && msg.where === "fixed") settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
 
     // 月の区切り
     settingsEl.appendChild(el('<p class="seclbl">月の区切り</p>'));
@@ -1717,19 +1884,6 @@
     brow.appendChild(expBtn); brow.appendChild(impLabel);
     bcard.appendChild(brow); bcard.appendChild(expHost);
     bcard.appendChild(el('<p class="note">' + (state.lastExport ? "最後にファイルへ保存：" + slash(isoOf(new Date(state.lastExport))) + "<br>" : "") + '機種変更や、ブラウザのデータが消えたときに備えて、ときどきファイルとして保存してください。7日たつとホームでお知らせします。</p>'));
-    if (state.snaps.length) {
-      var spad = el('<div class="snaps"></div>');
-      spad.appendChild(el('<div class="flabel">自動バックアップ</div>'));
-      state.snaps.forEach(function (x) {
-        var d = new Date(x.value.at), name = (d.getMonth() + 1) + "/" + d.getDate() + " " + d.getHours() + ":" + pad2(d.getMinutes()) + (x.key === "snap:before" ? " 復元する前" : "");
-        var row = el('<div class="accrow" style="align-items:center"><span class="accname">' + name + '</span><span class="subnote" style="margin:0">記録' + x.value.txs + '件</span></div>');
-        var b = el('<button class="editbtn" style="margin-left:auto">戻す</button>');
-        b.onclick = function () { importData(JSON.parse(x.value.data), function (na, nt) { renderSettings({ where: "backup", text: "口座" + na + "件・記録" + nt + "件に戻しました" }); }); };
-        row.appendChild(b); spad.appendChild(row);
-      });
-      spad.appendChild(el('<p class="note" style="padding:6px 0 0">1日1回、開いたときの内容をアプリの中に残します（7日分）。間違えて消したときに戻せます。</p>'));
-      bcard.appendChild(spad);
-    }
     settingsEl.appendChild(bcard);
 
     if (msg && msg.where === "backup") settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
@@ -1747,7 +1901,7 @@
         b.onclick = function () { confirming = true; paint(); };
         dpad.appendChild(b);
       } else {
-        dpad.appendChild(el('<p class="confirmtext">すべての口座と記録を、自動バックアップも含めて削除します。この操作は取り消せません。</p>'));
+        dpad.appendChild(el('<p class="confirmtext">すべての口座・記録・毎月の固定費を、ごみ箱の中身も含めて削除します。この操作は取り消せません。</p>'));
         var row = el('<div style="display:flex;gap:8px"></div>');
         var cancel = el('<button class="sbtn" style="flex:1">キャンセル</button>');
         var del = el('<button class="sbtn danger" style="flex:1">削除する</button>');
@@ -1755,9 +1909,10 @@
         del.onclick = function () {
           runWrite([ACC, TX, META], function (t) {
             t.objectStore(ACC).clear(); t.objectStore(TX).clear();
-            state.snaps.forEach(function (x) { t.objectStore(META).delete(x.key); });
+            t.objectStore(META).put({ key: "fixed", value: [] });
+            t.objectStore(META).put({ key: "trash", value: [] });
           }).then(function () {
-            state.snaps = [];
+            state.trash = []; state.fixed = []; state.fixedNote = null;
             state.accounts = []; state.txs = []; confirming = false; paint(); renderSettings();
           }).catch(function () {});
         };
@@ -1788,11 +1943,15 @@
       if (typeof m.startDay === "number" && m.startDay >= 1 && m.startDay <= 28) state.startDay = m.startDay;
       if (typeof m.budget === "number" && m.budget >= 0) state.budget = m.budget;
       if (Array.isArray(m.calExclude)) state.calExclude = m.calExclude;
+      state.fixed = Array.isArray(m.fixed) ? m.fixed.map(fixFixed) : [];
       if (typeof m.calFixed === "boolean") state.calFixed = m.calFixed;
       if (txTypeOf(m.addType)) state.addType = m.addType;
       if (typeof m.lastExport === "number") state.lastExport = m.lastExport;
       if (typeof m.remindOff === "string") state.remindOff = m.remindOff;
-      state.snaps = res[2].filter(function (x) { return String(x.key).indexOf("snap:") === 0 && x.value; }).sort(function (a, b) { return b.value.at - a.value.at; });
+      state.trash = Array.isArray(m.trash) ? m.trash.filter(function (x) { return x && x.tx && txTypeOf(x.tx.type); }).map(function (x) { return { tx: fixTx(x.tx), at: toNum(x.at) }; }) : [];
+      // 以前の自動バックアップの控えが残っていれば片付ける
+      var oldSnaps = res[2].filter(function (x) { return String(x.key).indexOf("snap:") === 0; });
+      if (oldSnaps.length) runTx([META], "readwrite", function (t) { oldSnaps.forEach(function (x) { t.objectStore(META).delete(x.key); }); }).catch(function () {});
       ensureOrder(); sortAccounts();
     });
   }
@@ -1800,7 +1959,7 @@
     state.loaded = true;
     state.cursor = periodStart(new Date(), state.startDay);
     renderView();
-    snapshot().catch(function () {}); // 失敗しても通常の利用は続けられる
+    autoFixed();
   }).catch(function (err) {
     state.loaded = false; state.loadError = String(err); renderView();
   });
