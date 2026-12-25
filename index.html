@@ -90,7 +90,7 @@
   .finp::placeholder { color: #00000059; }
   .finp.amt { text-align: right; font-weight: 700; }
   .fsel { border: none; border-bottom: 1px solid #00000014; background: transparent; font-size: 14px; color: #2d2a3a; outline: none; padding: 6px 0; width: 100%; display: block; -webkit-appearance: none; appearance: none; border-radius: 0; }
-  .ftext { border: none; background: transparent; font-size: 13px; color: #2d2a3a; outline: none; line-height: 1.6; width: 100%; display: block; border-bottom: 1px solid #00000014; padding: 4px 0 6px; margin-bottom: 12px; }
+  .ftext { border: none; background: transparent; font-size: 13px; color: #2d2a3a; outline: none; line-height: 1.6; width: 100%; display: block; border-bottom: 1px solid #00000014; padding: 6px 0; overflow: hidden; margin-bottom: 12px; }
   .ftext::placeholder { color: #00000059; }
   .fchecks { display: flex; gap: 14px; margin-bottom: 12px; }
   .fcheck { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #00000077; }
@@ -106,11 +106,12 @@
   .fbtn.save { flex: 2; padding: 8px 0; font-weight: 700; color: #2d2a3a; background: #e6e6e6; }
   .fbtn[disabled] { opacity: .35; cursor: default; }
 
-  .statbars { display: flex; align-items: flex-end; gap: 2px; height: 50px; }
-  .statcol { flex: 1; display: flex; align-items: flex-end; justify-content: center; cursor: pointer; }
-  .statbar { width: 62%; border-radius: 99px 99px 0 0; min-height: 1px; }
-  .statlabels { display: flex; margin-top: 2px; border-top: 1px solid #00000010; padding-top: 3px; }
-  .statlabel { flex: 1; text-align: center; font-size: 8px; color: #00000066; }
+  /* 棒の太さ・長さ・間隔は人格メモの年間グラフと同じ */
+  .statbars { display: flex; align-items: flex-end; gap: 6px; height: 118px; padding: 0 4px; }
+  .statcol { flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; cursor: pointer; }
+  .statbar { width: 6px; border-radius: 3px; }
+  .statlabels { display: flex; gap: 6px; margin-top: 4px; padding: 0 4px; }
+  .statlabel { flex: 1; text-align: center; font-size: 10px; color: #00000066; }
   .statread { font-size: 11px; color: #00000066; min-height: 15px; margin-top: 8px; }
   .bdrow { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 0; gap: 10px; }
   .bdname { font-size: 12px; color: #00000077; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -127,6 +128,8 @@
   .calday.has { background: #00000008; color: #2d2a3a; }
   .calday.today span { font-weight: 700; color: #2d2a3a; text-decoration: underline; text-underline-offset: 3px; }
   .calday.sel { background: #ffffff; border-color: #00000044; color: #2d2a3a; font-weight: 700; }
+  .calday.over em, .calnote u { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  .calnote { font-size: 10px; color: #00000066; text-align: center; padding: 0 12px 12px; }
   .caldots { display: flex; gap: 2px; height: 5px; }
   .caldots i { width: 5px; height: 5px; border-radius: 50%; }
   .breakline { margin-top: 12px; padding-top: 10px; border-top: 1px solid #00000010; }
@@ -149,7 +152,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.12"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.20"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -180,9 +183,11 @@
   function runTx(stores, mode, work) {
     function attempt() {
       return openDB().then(function (db) { return new Promise(function (res, rej) {
-        var t = db.transaction(stores, mode), out = work(t);
+        var t = db.transaction(stores, mode, mode === "readwrite" ? { durability: "strict" } : undefined), out;
         t.oncomplete = function () { res(out && out.result); };
         t.onerror = t.onabort = function () { rej(t.error); };
+        // 途中で例外が出ると、そこまでの「全消去」などが確定してしまうため、必ず取り消す
+        try { out = work(t); } catch (e) { rej(e); try { t.abort(); } catch (e2) {} }
       }); });
     }
     return attempt().catch(function (err) {
@@ -191,12 +196,26 @@
       throw err;
     });
   }
+  // 同じアプリを別のタブで開いているとき、保存を知らせ合う
+  var chan = null, stale = false;
+  try { chan = new BroadcastChannel("kakeibo-data"); chan.onmessage = function () { stale = true; syncIfStale(); }; } catch (e) {}
+  function syncIfStale() {
+    if (!stale || !state.loaded || root.querySelector(".formpad input")) return; // 入力中は後回し
+    stale = false; loadAll().then(renderView).catch(function () {});
+  }
+  var lastAlert = 0;
+  window.__kakeiboBusy = 0; // 書き込み中はアプリ更新による再読み込みを待たせる
   function runWrite(stores, work) {
-    return runTx(stores, "readwrite", work).catch(function (err) {
-      alert("保存できませんでした。端末の空き容量を確認し、アプリを開き直してください。");
+    window.__kakeiboBusy++;
+    return runTx(stores, "readwrite", work).then(function (v) {
+      window.__kakeiboBusy--; if (chan) chan.postMessage(1); return v;
+    }, function (err) {
+      window.__kakeiboBusy--;
+      if (Date.now() - lastAlert > 3000) { alert("保存できませんでした。端末の空き容量を確認し、もう一度お試しください。"); lastAlert = Date.now(); }
       throw err;
     });
   }
+  function dbPutAll(store, list) { return list.length ? runWrite([store], function (t) { list.forEach(function (v) { t.objectStore(store).put(v); }); }) : Promise.resolve(); }
   function dbAll(store) { return runTx([store], "readonly", function (t) { return t.objectStore(store).getAll(); }); }
   function dbPut(store, v) { return runWrite([store], function (t) { t.objectStore(store).put(v); }); }
   function dbDel(store, id) { return runWrite([store], function (t) { t.objectStore(store).delete(id); }); }
@@ -205,7 +224,6 @@
     a.clear(); x.clear();
     accs.forEach(function (v) { a.put(v); }); txs.forEach(function (v) { x.put(v); });
   }); }
-  function dbGetMeta(key) { return runTx([META], "readonly", function (t) { return t.objectStore(META).get(key); }).then(function (v) { return v ? v.value : undefined; }); }
   function dbSetMeta(key, value) { return dbPut(META, { key: key, value: value }); }
 
   /* ---------- 定数 ---------- */
@@ -237,9 +255,24 @@
   function yenSigned(n) { var v = Math.round(Number(n || 0)); return (v < 0 ? "-¥" : "+¥") + Math.abs(v).toLocaleString("ja-JP"); }
   function fmtDate(iso) { if (!iso) return ""; var p = iso.split("-"); var dt = new Date(+p[0], +p[1]-1, +p[2]); return (+p[1]) + "月" + (+p[2]) + "日(" + WD[dt.getDay()] + ")"; }
   function fmtDateFull(iso) { if (!iso) return ""; var p = iso.split("-"); var dt = new Date(+p[0], +p[1]-1, +p[2]); return (+p[0]) + "/" + (+p[1]) + "/" + (+p[2]) + "(" + WD[dt.getDay()] + ")"; }
-  function parseAmount(s) { var n = Math.round(Number(String(s).replace(/[^0-9.-]/g, ""))); return isNaN(n) ? 0 : n; }
+  function parseAmount(s) { var n = Math.round(Number(String(s).replace(/,/g, ""))); return isFinite(n) ? n : 0; }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); }
   function el(html) { var t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
+  function validDate(iso) { // 実在する日付で、1900〜2100年のものだけ
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+    var y = +iso.slice(0, 4); return y >= 1900 && y <= 2100 && isoOf(dateFromISO(iso)) === iso;
+  }
+  function str(v) { return v == null ? "" : String(v); }
+  function toNum(v) { v = Math.round(Number(v)); return isFinite(v) ? v : 0; }
+  // 型の崩れた値で画面全体が止まらないよう、文字と数値をそろえる
+  function fixTx(t) {
+    t.id = str(t.id); t.amount = toNum(t.amount); t.memo = str(t.memo); t.createdAt = toNum(t.createdAt);
+    if (t.fromId != null) t.fromId = str(t.fromId);
+    if (t.toId != null) t.toId = str(t.toId);
+    if (t.category != null) t.category = str(t.category);
+    return t;
+  }
+  function fixAcc(a) { a.id = str(a.id); a.name = str(a.name); a.initBalance = toNum(a.initBalance); a.createdAt = toNum(a.createdAt); return a; }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 
   function periodStart(d, sd) {
@@ -289,7 +322,8 @@
     });
   }
   function ensureOrder() {
-    state.accounts.forEach(function (a, i) { if (typeof a.order !== "number") { a.order = i; dbPut(ACC, a); } });
+    var list = state.accounts.filter(function (a, i) { if (typeof a.order === "number") return false; a.order = i; return true; });
+    dbPutAll(ACC, list).catch(function () {});
   }
   function moveAccount(id, dir) {
     sortAccounts();
@@ -299,7 +333,7 @@
     var moved = state.accounts.splice(i, 1)[0];
     state.accounts.splice(j, 0, moved);
     // 番号の重複があっても直るよう、毎回振り直す
-    state.accounts.forEach(function (a, k) { if (a.order !== k) { a.order = k; dbPut(ACC, a); } });
+    dbPutAll(ACC, state.accounts.filter(function (a, k) { if (a.order === k) return false; a.order = k; return true; })).catch(function () { loadAll().then(renderView); });
     renderSettings();
   }
 
@@ -346,7 +380,7 @@
     }).sort(function (x, y) { return x.date === y.date ? (y.createdAt - x.createdAt) : (x.date < y.date ? 1 : -1); });
   }
   function usedCategories() {
-    var set = {};
+    var set = Object.create(null);
     CAT_DEFAULTS.forEach(function (c) { set[c] = 1; });
     state.txs.forEach(function (t) { if (t.type === "expense" && t.category) set[t.category] = 1; });
     return Object.keys(set);
@@ -434,12 +468,12 @@
     state.cursor = periodStart(new Date(), state.startDay); state.statsCursor = null; state.calMonth = null; state.calDay = todayStr();
     renderView();
   }
-  document.addEventListener("visibilitychange", checkDay);
+  document.addEventListener("visibilitychange", function () { checkDay(); if (document.visibilityState === "visible") syncIfStale(); });
 
   function closeForms() { state.adding = false; state.editingId = null; }
   function setActive(key) {
     closeForms(); acctFormOpen = null; acctDraft = null;
-    state.active = key;
+    state.active = key; syncIfStale();
     if (MAIN_KEYS.indexOf(key) >= 0) state.lastMain = key;
     renderView();
   }
@@ -497,8 +531,7 @@
     var form = buildTxForm({
       type: state.addType, tx: null, draft: draft, submitLabel: "記録",
       onSave: function (tx) {
-        state.txs.push(tx); dbPut(TX, tx);
-        state.adding = false; renderView();
+        return dbPut(TX, tx).then(function () { state.txs.push(tx); state.adding = false; renderView(); });
       },
       onCancel: function () { state.adding = false; renderAddArea(); }
     });
@@ -536,7 +569,7 @@
 
     var row1 = el('<div class="frow"></div>');
     var df = el('<div class="ffield"><div class="flabel">日付</div></div>');
-    var dateInp = el('<input class="finp" type="date" />'); dateInp.value = defDate;
+    var dateInp = el('<input class="finp" type="date" min="1900-01-01" max="2100-12-31" />'); dateInp.value = defDate;
     df.appendChild(dateInp); row1.appendChild(df);
 
     var amtInp = null;
@@ -621,7 +654,11 @@
       }
     }
 
-    var memoInp = el('<textarea class="ftext" rows="2" placeholder="メモ（任意）"></textarea>');
+    var memoInp = el('<textarea class="ftext" rows="1" placeholder="メモ（任意）"></textarea>');
+    // 書いた行数に合わせて高さを変える（下線が文字のすぐ下に来るように）
+    var fitMemo = function () { memoInp.style.height = "auto"; memoInp.style.height = (memoInp.scrollHeight + 1) + "px"; };
+    memoInp.addEventListener("input", fitMemo);
+    requestAnimationFrame(function () { if (memoInp.isConnected) fitMemo(); });
     if (tx) memoInp.value = tx.memo || "";
     else if (opts.draft) { memoInp.value = opts.draft.memo; if (opts.draft.date) dateInp.value = opts.draft.date; }
     // 種類を切り替えても日付・金額・メモは引き継ぐ
@@ -634,6 +671,7 @@
     var s = el('<button class="fbtn save">' + opts.submitLabel + '</button>');
     s.onclick = function () {
       var date = dateInp.value || defDate;
+      if (!validDate(date)) { alert("日付を確認してください。"); dateInp.focus(); return; }
       var memo = memoInp.value.trim();
       var out;
       if (type === "income") {
@@ -661,13 +699,15 @@
           if (actualInp.value === "") { actualInp.focus(); return; }
           var cur = bal[toSel.value] || 0;
           var delta = adjActual() - cur;
+          if (delta === 0) { adjNote.textContent = "記録と実際の残高が同じなので、調整は不要です。"; return; }
           out = { type: "adjust", toId: toSel.value, amount: delta };
         }
       }
       out.id = tx ? tx.id : uid();
       out.date = date; out.memo = memo;
       out.createdAt = tx ? tx.createdAt : Date.now();
-      opts.onSave(out);
+      s.disabled = true; // 二重タップで重複しないように
+      opts.onSave(out).catch(function () { s.disabled = false; }); // 失敗したら入力を残す
     };
     btns.appendChild(s);
     wrap.appendChild(btns);
@@ -848,17 +888,19 @@
         pad.appendChild(buildTxForm({
           type: t.type, tx: t, submitLabel: "保存",
           onSave: function (nt) {
-            var i = state.txs.findIndex(function (x) { return x.id === t.id; });
-            if (i >= 0) state.txs[i] = nt;
-            dbPut(TX, nt);
-            state.editingId = null; renderView();
+            return dbPut(TX, nt).then(function () {
+              var i = state.txs.findIndex(function (x) { return x.id === t.id; });
+              if (i >= 0) state.txs[i] = nt; else state.txs.push(nt);
+              state.editingId = null; renderView();
+            });
           },
           onCancel: function () { state.editingId = null; renderHistory(); },
           onDelete: function () {
+            if (!confirm(fmtDate(t.date) + "　" + txTypeOf(t.type).label + "　" + (t.type === "adjust" ? yenSigned(t.amount) : yen(t.amount)) + "\nこの記録を削除しますか？")) return;
             dbDel(TX, t.id).then(function () {
               state.txs = state.txs.filter(function (x) { return x.id !== t.id; });
               state.editingId = null; renderView();
-            });
+            }).catch(function () {});
           }
         }));
         card.appendChild(pad);
@@ -910,6 +952,17 @@
       return sum + (t.amount || 0);
     }, 0);
   }
+  // 1日あたりの予算 ＝ 月の予算 ÷ その日を含む期間の日数（月の区切りに合わせる）
+  function dayBudget(iso) {
+    if (!(state.budget > 0)) return 0;
+    var st = periodStart(dateFromISO(iso), state.startDay);
+    return state.budget / Math.round((periodEnd(st, state.startDay) - st) / 86400000);
+  }
+  // 予算と比べるのは変動費だけ（固定費は、合計に含める設定でも比べない）
+  function overBudget(iso, list) {
+    var b = dayBudget(iso);
+    return b > 0 && dayExpense(list.filter(function (t) { return !t.fixed; })) > b;
+  }
   // マスに収まるよう、10万円以上は「10.8万」の形にする
   function shortYen(n) {
     if (n < 100000) return n.toLocaleString("ja-JP");
@@ -942,10 +995,12 @@
       var c = el('<button class="calday"><span>' + d + '</span><em></em><div class="caldots"></div></button>');
       var spent = dayExpense(list);
       if (spent > 0) c.querySelector("em").textContent = shortYen(spent);
+      var over = overBudget(iso, list);
+      if (over) c.classList.add("over");
       if (list.length) c.classList.add("has");
       if (iso === today) c.classList.add("today");
       if (iso === state.calDay) c.classList.add("sel");
-      c.setAttribute("aria-label", (m + 1) + "月" + d + "日 " + list.length + "件" + (spent > 0 ? " 支出" + yen(spent) : ""));
+      c.setAttribute("aria-label", (m + 1) + "月" + d + "日 " + list.length + "件" + (spent > 0 ? " 支出" + yen(spent) : "") + (over ? " 予算超え" : ""));
       TXTYPES.forEach(function (ty) { // 記録の種類ごとに点を1つ
         if (!list.some(function (t) { return t.type === ty.key; })) return;
         var dot = el('<i></i>'); dot.style.background = ty.key === "adjust" ? "#cfced2" : ty.color; c.lastChild.appendChild(dot);
@@ -953,7 +1008,9 @@
       c.onclick = function () { state.calDay = iso; renderSearchResults(); };
       grid.appendChild(c);
     })(d);
-    card.appendChild(grid); searchResults.appendChild(card);
+    card.appendChild(grid);
+    if (state.budget > 0) card.appendChild(el('<p class="calnote">1日の予算 ' + yen(Math.floor(dayBudget(state.calDay || isoOf(state.calMonth)))) + '　<u>金額に下線</u>＝変動費が予算を超えた日</p>'));
+    searchResults.appendChild(card);
 
     // 選んだ日の記録
     if (!state.calDay) { searchResults.appendChild(el('<div class="empty">日付をタップすると、その日の記録が出ます</div>')); return; }
@@ -1001,8 +1058,8 @@
         var colEl = el('<div class="statcol"></div>');
         var b = el('<div class="statbar"></div>');
         var isSel = (i === selMonth);
-        if (v > 0) { b.style.background = isSel ? def.color : def.color + "77"; b.style.height = Math.max(3, Math.round(v / max * 50)) + "px"; }
-        else { b.style.background = isSel ? def.color : "#00000008"; b.style.height = isSel ? "3px" : "1px"; }
+        if (v > 0) { b.style.background = isSel ? def.color : def.color + "77"; b.style.height = Math.max(8, v / max * 110) + "px"; }
+        else { b.style.background = isSel ? def.color : "#00000008"; b.style.height = "2px"; }
         colEl.onclick = function () { state.statsCursor = new Date(selYear, i, sd); renderStats(); };
         colEl.appendChild(b); bars.appendChild(colEl);
       });
@@ -1113,7 +1170,7 @@
     var days = snaps.filter(function (x) { return x.key.indexOf("snap:day:") === 0; }), old = days.slice(SNAP_KEEP);
     return runTx([META], "readwrite", function (t) {
       var st = t.objectStore(META); st.put(row); old.forEach(function (x) { st.delete(x.key); });
-    }).then(function () { state.snaps = snaps.filter(function (x) { return old.indexOf(x) < 0; }); });
+    }).then(function () { if (chan) chan.postMessage(1); state.snaps = snaps.filter(function (x) { return old.indexOf(x) < 0; }); });
   }
   function remindCard() {
     if (!state.txs.length || state.remindOff === todayStr()) return null;
@@ -1227,7 +1284,9 @@
     function start() { g.fillStyle = "#ffffff"; g.fillRect(0, 0, W, H); y = 120; }
     function finish() {
       put(String(pages.length + 1), W / 2, H - 55, 20, "#8a8892");
-      var bin = atob(cv.toDataURL("image/jpeg", 0.88).split(",")[1]), b = new Uint8Array(bin.length);
+      var img = cv.toDataURL("image/jpeg", 0.88);
+      if (img.indexOf("data:image/jpeg") !== 0) throw new Error("画像を作れませんでした");
+      var bin = atob(img.split(",")[1]), b = new Uint8Array(bin.length);
       for (var i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
       pages.push(b);
     }
@@ -1344,14 +1403,18 @@
       alert("対応していないファイルです（この版のバックアップのみ復元できます）");
       return;
     }
-    function num(v) { v = Math.round(Number(v)); return isFinite(v) ? v : 0; }
-    var accs = parsed.accounts.filter(function (a) { return a && a.id && a.name && accTypeOf(a.type); });
-    var txs = parsed.txs.filter(function (t) { return t && t.id && txTypeOf(t.type) && /^\d{4}-\d{2}-\d{2}$/.test(t.date); });
-    accs.forEach(function (a) { a.initBalance = num(a.initBalance); });
-    txs.forEach(function (t) { t.amount = num(t.amount); });
-    if ((state.accounts.length || state.txs.length) && !confirm("今あるデータはすべて、このバックアップの内容（口座" + accs.length + "件・記録" + txs.length + "件）に置き換わります。復元しますか？")) return;
-    snapshot("before").catch(function () {}).then(function () { return dbReplaceAll(accs, txs); }).then(function () {
-      state.accounts = accs; state.txs = txs; state.statsCursor = null;
+    var seenA = {}, seenT = {};
+    function uniq(seen, v) { v.id = str(v.id); if (seen[v.id]) return false; seen[v.id] = 1; return true; }
+    function idOk(v) { return v && (typeof v.id === "string" || typeof v.id === "number") && v.id !== ""; }
+    var accs = parsed.accounts.filter(function (a) { return idOk(a) && a.name && accTypeOf(a.type) && uniq(seenA, a); }).map(fixAcc);
+    var txs = parsed.txs.filter(function (t) { return idOk(t) && txTypeOf(t.type) && validDate(t.date) && uniq(seenT, t); }).map(fixTx);
+    var dropped = parsed.accounts.length + parsed.txs.length - accs.length - txs.length;
+    if (!accs.length && !txs.length) { alert("このファイルには復元できる内容がありません。今のデータはそのままです。"); return; }
+    if ((dropped || state.accounts.length || state.txs.length) && !confirm("今あるデータはすべて、このバックアップの内容（口座" + accs.length + "件・記録" + txs.length + "件）に置き換わります。" + (dropped ? "\n読み取れない" + dropped + "件は復元されません。" : "") + "\n復元しますか？")) return;
+    snapshot("before").catch(function () {
+      if (!confirm("今の内容の控えを残せませんでした。このまま置き換えると、元に戻せません。続けますか？")) throw new Error("cancel");
+    }).then(function () { return dbReplaceAll(accs, txs); }).then(function () {
+      state.accounts = accs; state.txs = txs; state.statsCursor = null; acctFormOpen = null; acctDraft = null;
       ensureOrder(); sortAccounts();
       var st = parsed.settings || {};
       if (typeof st.startDay === "number" && st.startDay >= 1 && st.startDay <= 28) { state.startDay = st.startDay; dbSetMeta("startDay", st.startDay); }
@@ -1360,7 +1423,7 @@
       if (typeof st.calFixed === "boolean") { state.calFixed = st.calFixed; dbSetMeta("calFixed", st.calFixed); }
       state.cursor = periodStart(new Date(), state.startDay);
       done(accs.length, txs.length);
-    });
+    }).catch(function () {}); // 失敗時は元のデータのまま
   }
 
   function accountForm(acc) {
@@ -1461,11 +1524,12 @@
           alert("この口座を使った記録があるため削除できません。先に該当の記録を削除してください。");
           return;
         }
-        dbDel(ACC, acc.id).then(function () {
-          state.accounts = state.accounts.filter(function (a) { return a.id !== acc.id; });
-          state.accounts.forEach(function (a) { if (a.payFrom === acc.id) { a.payFrom = null; dbPut(ACC, a); } });
+        if (!confirm("口座「" + acc.name + "」を削除しますか？")) return;
+        var linked = state.accounts.filter(function (a) { return a.payFrom === acc.id; }).map(function (a) { return Object.assign({}, a, { payFrom: null }); });
+        runWrite([ACC], function (t) { t.objectStore(ACC).delete(acc.id); linked.forEach(function (a) { t.objectStore(ACC).put(a); }); }).then(function () {
+          state.accounts = state.accounts.filter(function (a) { return a.id !== acc.id; }).map(function (a) { return linked.find(function (x) { return x.id === a.id; }) || a; });
           acctFormOpen = null; renderSettings();
-        });
+        }).catch(function () {});
       };
       btns.appendChild(db);
     }
@@ -1480,20 +1544,24 @@
       var entered = parseAmount(balInp.value);
       if (t === "loan") entered = Math.abs(entered) * (+dirSel.value);
       if (!isNew && balInp.value === "") entered = bal[acc.id] || 0; // 空欄なら残高は変えない
+      var a;
       if (isNew) {
-        var a = { id: uid(), name: name, type: t, initBalance: entered, wallet: (t === "cash" || t === "emoney") ? walletChk.checked : false, hidden: hiddenChk.checked, order: nextOrder(), createdAt: Date.now() };
+        a = { id: uid(), name: name, type: t, initBalance: entered, wallet: (t === "cash" || t === "emoney") ? walletChk.checked : false, hidden: hiddenChk.checked, order: nextOrder(), createdAt: Date.now() };
         if (t === "card") { a.payDay = pdSel.value ? parseInt(pdSel.value, 10) : null; a.payFrom = srcSel.value || null; }
-        state.accounts.push(a); dbPut(ACC, a);
       } else {
         var cur = bal[acc.id] || 0;
-        acc.name = name;
-        acc.initBalance = (acc.initBalance || 0) + (entered - cur); // 入力残高に合わせて補正
-        acc.wallet = (acc.type === "cash" || acc.type === "emoney") ? walletChk.checked : false;
-        acc.hidden = hiddenChk.checked;
-        if (acc.type === "card") { acc.payDay = pdSel.value ? parseInt(pdSel.value, 10) : null; acc.payFrom = srcSel.value || null; }
-        dbPut(ACC, acc);
+        a = Object.assign({}, acc);
+        a.name = name;
+        a.initBalance = (acc.initBalance || 0) + (entered - cur); // 入力残高に合わせて補正
+        a.wallet = (acc.type === "cash" || acc.type === "emoney") ? walletChk.checked : false;
+        a.hidden = hiddenChk.checked;
+        if (acc.type === "card") { a.payDay = pdSel.value ? parseInt(pdSel.value, 10) : null; a.payFrom = srcSel.value || null; }
       }
-      acctFormOpen = null; renderSettings();
+      sb.disabled = true;
+      dbPut(ACC, a).then(function () {
+        if (isNew) state.accounts.push(a); else state.accounts = state.accounts.map(function (x) { return x.id === a.id ? a : x; });
+        acctFormOpen = null; renderSettings();
+      }, function () { sb.disabled = false; }); // 失敗したら入力を残す
     };
     btns.appendChild(sb);
     pad.appendChild(btns);
@@ -1562,12 +1630,13 @@
     var bsave = el('<button class="editbtn" style="margin-left:auto">保存</button>');
     bsave.onclick = function () {
       var v = Math.max(0, parseAmount(bInp.value));
-      state.budget = v; dbSetMeta("budget", v);
-      renderSettings({ where: "budget", text: v > 0 ? "予算を保存しました" : "予算をオフにしました" });
+      dbSetMeta("budget", v).then(function () {
+        state.budget = v; renderSettings({ where: "budget", text: v > 0 ? "予算を保存しました" : "予算をオフにしました" });
+      }, function () {});
     };
     brow2.appendChild(bsave);
     bpad2.appendChild(brow2);
-    bpad2.appendChild(el('<p class="note" style="padding:8px 0 0">記録した「変動費（固定費チェックなしの支出）」を、月の区切りごとにこの予算から差し引いてホームのバーに表示します。固定費や記録していない支出は差し引きません。0にすると予算バーをオフにして残高表示に戻します。</p>'));
+    bpad2.appendChild(el('<p class="note" style="padding:8px 0 0">記録した「変動費（固定費チェックなしの支出）」を、月の区切りごとにこの予算から差し引いてホームのバーに表示します。固定費や記録していない支出は差し引きません。検索タブのカレンダーでは、日数で割った1日の予算を超えた日の金額に下線が付きます。0にすると予算の表示をオフにします。</p>'));
     bcard2.appendChild(bpad2);
     settingsEl.appendChild(bcard2);
     if (msg && msg.where === "budget") settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
@@ -1690,7 +1759,7 @@
           }).then(function () {
             state.snaps = [];
             state.accounts = []; state.txs = []; confirming = false; paint(); renderSettings();
-          });
+          }).catch(function () {});
         };
         row.appendChild(cancel); row.appendChild(del); dpad.appendChild(row);
       }
@@ -1711,25 +1780,32 @@
   buildShell();
   renderView();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
-  Promise.all([dbAll(ACC), dbAll(TX), dbGetMeta("startDay"), dbGetMeta("budget"), dbGetMeta("calExclude"), dbGetMeta("calFixed"), dbGetMeta("addType"), dbGetMeta("lastExport"), dbGetMeta("remindOff"), dbAll(META)]).then(function (res) {
-    state.accounts = res[0];
-    state.txs = res[1];
-    if (typeof res[2] === "number" && res[2] >= 1 && res[2] <= 28) state.startDay = res[2];
-    if (typeof res[3] === "number" && res[3] >= 0) state.budget = res[3];
-    if (Array.isArray(res[4])) state.calExclude = res[4];
-    if (typeof res[5] === "boolean") state.calFixed = res[5];
-    if (txTypeOf(res[6])) state.addType = res[6];
-    if (typeof res[7] === "number") state.lastExport = res[7];
-    if (typeof res[8] === "string") state.remindOff = res[8];
-    state.snaps = res[9].filter(function (x) { return String(x.key).indexOf("snap:") === 0 && x.value; }).sort(function (a, b) { return b.value.at - a.value.at; });
+  function loadAll() {
+    return Promise.all([dbAll(ACC), dbAll(TX), dbAll(META)]).then(function (res) {
+      var m = {}; res[2].forEach(function (x) { m[x.key] = x.value; });
+      state.accounts = res[0].map(fixAcc);
+      state.txs = res[1].map(fixTx);
+      if (typeof m.startDay === "number" && m.startDay >= 1 && m.startDay <= 28) state.startDay = m.startDay;
+      if (typeof m.budget === "number" && m.budget >= 0) state.budget = m.budget;
+      if (Array.isArray(m.calExclude)) state.calExclude = m.calExclude;
+      if (typeof m.calFixed === "boolean") state.calFixed = m.calFixed;
+      if (txTypeOf(m.addType)) state.addType = m.addType;
+      if (typeof m.lastExport === "number") state.lastExport = m.lastExport;
+      if (typeof m.remindOff === "string") state.remindOff = m.remindOff;
+      state.snaps = res[2].filter(function (x) { return String(x.key).indexOf("snap:") === 0 && x.value; }).sort(function (a, b) { return b.value.at - a.value.at; });
+      ensureOrder(); sortAccounts();
+    });
+  }
+  loadAll().then(function () {
     state.loaded = true;
-    ensureOrder(); sortAccounts();
     state.cursor = periodStart(new Date(), state.startDay);
     renderView();
     snapshot().catch(function () {}); // 失敗しても通常の利用は続けられる
   }).catch(function (err) {
-    state.loadError = String(err); renderView();
+    state.loaded = false; state.loadError = String(err); renderView();
   });
+  // iPhoneでは保存領域が応答しないことがある。待たせ続けずに案内を出す
+  setTimeout(function () { if (!state.loaded && !state.loadError) { state.loadError = "保存領域の応答がありません"; renderView(); } }, 10000);
 })();
 </script>
 <script>
@@ -1750,7 +1826,7 @@ if ("serviceWorker" in navigator) {
     var refreshing = !navigator.serviceWorker.controller; // 初回インストール時は再読み込みしない
     navigator.serviceWorker.addEventListener("controllerchange", function () {
       if (refreshing) { refreshing = false; return; }
-      if (document.querySelector(".formpad input")) return; // 入力中は消さない（次に開いたとき反映）
+      if (document.querySelector(".formpad input") || window.__kakeiboBusy) return; // 入力中は消さない（次に開いたとき反映）
       refreshing = true;
       window.location.reload();
     });
