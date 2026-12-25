@@ -12,12 +12,14 @@
 <link rel="apple-touch-icon" href="icon-180.png" />
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  /* 続けて押したときに、ダブルタップとみなされて画面が拡大されるのを防ぐ（スクロールと2本指の拡大はそのまま） */
+  * { touch-action: manipulation; }
   body {
     font-family: 'Hiragino Kaku Gothic ProN','Hiragino Sans','Meiryo',sans-serif;
     background: #fbfaf8; color: #2d2a3a;
     -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%;
   }
-  button { -webkit-tap-highlight-color: transparent; font-family: inherit; }
+  button { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; font-family: inherit; }
   input, textarea, select { font-family: inherit; }
   textarea { resize: none; }
   #root { max-width: 412px; margin: 0 auto; padding: max(env(safe-area-inset-top),24px) 16px calc(56px + env(safe-area-inset-bottom)); }
@@ -161,7 +163,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.32"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.33"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
