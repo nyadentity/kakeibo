@@ -161,7 +161,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.31"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.32"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -326,6 +326,8 @@
   function shownBal(a, v) { return a && a.type === "loan" ? 0 - (v || 0) : (v || 0); }
   // 表示用：カードの未払いと借金はマイナスで見せる
   function signedBal(a, v) { return a && a.type === "card" ? 0 - (v || 0) : (v || 0); }
+  // 入力された残高を中の値に直す。カードの未払いと借金は、マイナスを付けても付けなくても同じ額として扱う
+  function enteredBal(type, v) { return type === "card" ? Math.abs(v) : (type === "loan" ? 0 - Math.abs(v) : v); }
   function adjAmt(t) { return signedBal(accById(t.toId), t.amount); }
   function txAmt(t) { return t.type === "adjust" ? adjAmt(t) : (t.type === "expense" ? 0 - (t.amount || 0) : (t.amount || 0)); } // 画面・書き出しでの符号付きの額
   function isLoan(id) { var a = accById(id); return !!a && a.type === "loan"; }
@@ -612,7 +614,7 @@
     var fromSel = null, toSel = null, catInp = null, impChk = null, actualInp = null, adjNote = null;
     function adjActual() {
       var a = accById(toSel.value), v = parseAmount(actualInp.value);
-      return a && a.type === "loan" ? 0 - v : v;
+      return enteredBal(a ? a.type : "", v);
     }
 
     function fieldRow(label, node) {
@@ -672,7 +674,7 @@
           actRow.querySelector(".flabel").textContent = at === "card" ? "実際の未払い額" : (at === "loan" ? "実際の借金の残り" : "実際の残高");
           if (!a) { adjNote.textContent = ""; return; }
           var cur = bal[a.id] || 0;
-          adjNote.textContent = "現在の記録 " + yen(signedBal(a, cur)) + (actualInp.value !== "" ? (" → 調整 " + yenSigned(signedBal(a, adjActual() - cur))) : "");
+          adjNote.textContent = "現在の記録 " + yen(signedBal(a, cur)) + (actualInp.value !== "" ? (" → 調整後 " + yen(signedBal(a, adjActual())) + "（差額 " + yenSigned(signedBal(a, adjActual() - cur)) + "）") : "");
         };
         toSel.addEventListener("change", updAdj);
 
@@ -1752,8 +1754,8 @@
       if (!name) { nameInp.focus(); return; }
       var t = typeSel.value;
       var entered = parseAmount(balInp.value);
-      if (t === "loan") entered = 0 - entered;
-      if (!isNew && balInp.value === "") entered = bal[acc.id] || 0; // 空欄なら残高は変えない
+      entered = enteredBal(t, entered);
+      if (!isNew && (balInp.value === "" || balInp.value === String(shownBal(acc, bal[acc.id])))) entered = bal[acc.id] || 0; // 空欄や、触っていないときは残高を変えない
       var a;
       if (isNew) {
         a = { id: uid(), name: name, type: t, initBalance: entered, order: nextOrder(), createdAt: Date.now() };
