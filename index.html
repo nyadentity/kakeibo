@@ -95,8 +95,6 @@
   .fcheck { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #00000077; }
   .fcheck input { -webkit-appearance: none; appearance: none; width: 17px; height: 17px; flex-shrink: 0; border: 1px solid #00000033; border-radius: 5px; background: #ffffff center / 11px no-repeat; }
   .fcheck input:checked { border-color: #dcdade; background-color: #f2f2f2; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239b99a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.5l2.5 2.5 4.5-5.5'/%3E%3C/svg%3E"); }
-  .calset .fcheck { padding: 7px 0; }
-  .calset .accname { color: #2d2a3a; }
   .fnote { font-size: 10px; color: #00000066; margin: -6px 0 12px; line-height: 1.5; }
   .fbtns { display: flex; gap: 8px; }
   .fbtn { border: none; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 600; }
@@ -164,7 +162,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.27"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.30"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -264,6 +262,7 @@
   function isoOf(d) { return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); }
   function dateFromISO(iso) { var p = iso.split("-"); return new Date(+p[0], +p[1] - 1, +p[2]); }
   function yen(n) { var v = Math.round(Number(n || 0)); return (v < 0 ? "-¥" : "¥") + Math.abs(v).toLocaleString("ja-JP"); }
+  function yenOut(n) { return yen(0 - Number(n || 0)); } // 支出はマイナスを付けて見せる（中の記録はプラスのまま）
   function yenSigned(n) { var v = Math.round(Number(n || 0)); return (v < 0 ? "-¥" : "+¥") + Math.abs(v).toLocaleString("ja-JP"); }
   function fmtDate(iso) { if (!iso) return ""; var p = iso.split("-"); var dt = new Date(+p[0], +p[1]-1, +p[2]); return (+p[1]) + "月" + (+p[2]) + "日(" + WD[dt.getDay()] + ")"; }
   function fmtDateFull(iso) { if (!iso) return ""; var p = iso.split("-"); var dt = new Date(+p[0], +p[1]-1, +p[2]); return (+p[0]) + "/" + (+p[1]) + "/" + (+p[2]) + "(" + WD[dt.getDay()] + ")"; }
@@ -315,8 +314,6 @@
     trash: [],          // ごみ箱 {tx, at}（新しい順）
     lastExport: 0,      // 最後にファイルへ保存した時刻
     remindOff: "",
-    calExclude: [],     // カレンダーの支出合計に含めない口座のid（新しい口座は自動で含まれる）
-    calFixed: true,     // 固定費を含めるか
     calMonth: null,     // 検索タブのカレンダーで見ている月（1日）
     calDay: todayStr()  // 選択中の日。未選択は ""
   };
@@ -325,9 +322,12 @@
   function accById(id) { return state.accounts.find(function (a) { return a.id === id; }); }
   function accName(id) { var a = accById(id); return a ? a.name : "（削除済み）"; }
   function nextOrder() { return state.accounts.reduce(function (m, a) { return Math.max(m, (typeof a.order === "number" ? a.order : -1) + 1); }, 0); }
-  // 借金は内部ではマイナスの残高。画面では「借りている額」としてプラスで見せる
+  // 入力欄用：カードの未払い額と借金の残りは、記号なし（プラス）で入力する。中では、カードは未払いがプラス、借金はマイナス
   function shownBal(a, v) { return a && a.type === "loan" ? 0 - (v || 0) : (v || 0); }
-  function adjAmt(t) { return shownBal(accById(t.toId), t.amount); }
+  // 表示用：カードの未払いと借金はマイナスで見せる
+  function signedBal(a, v) { return a && a.type === "card" ? 0 - (v || 0) : (v || 0); }
+  function adjAmt(t) { return signedBal(accById(t.toId), t.amount); }
+  function txAmt(t) { return t.type === "adjust" ? adjAmt(t) : (t.type === "expense" ? 0 - (t.amount || 0) : (t.amount || 0)); } // 画面・書き出しでの符号付きの額
   function isLoan(id) { var a = accById(id); return !!a && a.type === "loan"; }
   function accsOfType(t) { return state.accounts.filter(function (a) { return a.type === t; }); }
   function nonCardAccs() { return state.accounts.filter(function (a) { return a.type !== "card"; }); }
@@ -655,7 +655,7 @@
           actRow.querySelector(".flabel").textContent = at === "card" ? "実際の未払い額" : (at === "loan" ? "実際の借金の残り" : "実際の残高");
           if (!a) { adjNote.textContent = ""; return; }
           var cur = bal[a.id] || 0;
-          adjNote.textContent = "現在の記録 " + yen(shownBal(a, cur)) + (actualInp.value !== "" ? (" → 調整 " + yenSigned(shownBal(a, adjActual() - cur))) : "");
+          adjNote.textContent = "現在の記録 " + yen(signedBal(a, cur)) + (actualInp.value !== "" ? (" → 調整 " + yenSigned(signedBal(a, adjActual() - cur))) : "");
         };
         toSel.addEventListener("change", updAdj);
 
@@ -767,7 +767,7 @@
       wbody.appendChild(el('<div class="seclbl" style="margin:0 0 6px">変動費予算のこり</div>'));
       wbody.appendChild(el('<div class="total">' + yen(left) + '<small>/ 予算 ' + yen(tb) + '</small></div>'));
       wbody.appendChild(gauge(left, tb));
-      wbody.appendChild(el('<div class="subnote">このサイクルの変動費 ' + yen(spent) + '</div>'));
+      wbody.appendChild(el('<div class="subnote">このサイクルの変動費 ' + yenOut(spent) + '</div>'));
       var bAccs = budgetAccs().filter(function (a) { return a.budget > 0; });
       if (bAccs.length) {
         var bl = el('<div class="breakline"></div>'), inSum = 0;
@@ -776,7 +776,7 @@
           var it = el('<div class="accbud"><div class="bdrow"><span class="bdname">' + esc(a.name) + '</span><span class="bdamt">' + yen(rest) + '<small> / ' + yen(a.budget) + '</small></span></div></div>');
           it.appendChild(gauge(rest, a.budget)); bl.appendChild(it);
         });
-        if (spent - inSum > 0) bl.appendChild(el('<div class="subnote" style="margin-top:8px">予算のない口座の変動費 ' + yen(spent - inSum) + ' も合計から引いています</div>'));
+        if (spent - inSum > 0) bl.appendChild(el('<div class="subnote" style="margin-top:8px">予算のない口座の変動費 ' + yenOut(spent - inSum) + ' も合計から引いています</div>'));
         wbody.appendChild(bl);
       }
     } else {
@@ -800,7 +800,7 @@
         var row = el('<div class="accrow"></div>');
         row.appendChild(el('<span class="accname">' + esc(a.name) + '</span>'));
         var v = bal[a.id] || 0;
-        row.appendChild(el('<span class="accbal">' + yen(shownBal(a, v)) + '</span>'));
+        row.appendChild(el('<span class="accbal">' + yen(signedBal(a, v)) + '</span>'));
         body.appendChild(row);
         if (a.type === "card" && a.payDay) {
           body.appendChild(el('<div class="subnote">毎月' + a.payDay + '日ごろ引き落とし' + (a.payFrom ? '（' + esc(accName(a.payFrom)) + '）' : '') + '</div>'));
@@ -870,7 +870,7 @@
     if (t.type === "transfer" && isLoan(t.fromId) !== isLoan(t.toId)) top.appendChild(el('<span class="rtag2">' + (isLoan(t.fromId) ? "借入" : "返済") + '</span>'));
     top.appendChild(el('<span class="rdate">' + (opts && opts.fullDate ? fmtDateFull(t.date) : fmtDate(t.date)) + '</span>'));
     top.appendChild(el('<div class="grow"></div>'));
-    var amtStr = t.type === "adjust" ? yenSigned(adjAmt(t)) : yen(t.amount);
+    var amtStr = t.type === "adjust" ? yenSigned(adjAmt(t)) : yen(txAmt(t));
     top.appendChild(el('<span class="ramt">' + amtStr + '</span>'));
     if (opts && opts.onEdit) {
       var eb = el('<button class="editbtn">編集</button>');
@@ -970,7 +970,7 @@
       var names = [t.fromId, t.toId].filter(Boolean).map(accName).join(" ").toLowerCase();
       return (t.memo || "").toLowerCase().indexOf(q) >= 0 ||
              (t.category || "").toLowerCase().indexOf(q) >= 0 ||
-             (qNum !== "" && String(t.amount).indexOf(qNum) >= 0) ||
+             (qNum !== "" && String(txAmt(t)).indexOf(qNum) >= 0) ||
              names.indexOf(q) >= 0 ||
              txTypeOf(t.type).label.indexOf(q) >= 0;
     }).sort(function (a, b) { return a.date === b.date ? b.createdAt - a.createdAt : (a.date < b.date ? 1 : -1); });
@@ -997,15 +997,13 @@
   /* ---------- カレンダー（検索タブ） ---------- */
   function dayExpense(list) {
     return list.reduce(function (sum, t) {
-      if (t.type !== "expense" || (t.fixed && !state.calFixed) || state.calExclude.indexOf(t.fromId) >= 0) return sum;
+      if (t.type !== "expense") return sum;
       return sum + (t.amount || 0);
     }, 0);
   }
   // 1日あたりの予算 ＝ 月の予算 ÷ その日を含む期間の日数（月の区切りに合わせる）
   function dayBudget(iso) {
-    var accs = budgetAccs(), total = accBudgetSum(accs)
-      ? accBudgetSum(accs.filter(function (a) { return state.calExclude.indexOf(a.id) < 0; })) // カレンダーで外した口座の予算は含めない
-      : state.budget;
+    var total = totalBudget();
     if (!(total > 0)) return 0;
     var st = periodStart(dateFromISO(iso), state.startDay);
     return total / Math.round((periodEnd(st, state.startDay) - st) / 86400000);
@@ -1046,13 +1044,13 @@
       var iso = y + "-" + pad2(m + 1) + "-" + pad2(d), list = byDay[iso] || [];
       var c = el('<button class="calday"><span>' + d + '</span><em></em><div class="caldots"></div></button>');
       var spent = dayExpense(list);
-      if (spent > 0) c.querySelector("em").textContent = shortYen(spent);
+      if (spent > 0) c.querySelector("em").textContent = "-" + shortYen(spent);
       var over = overBudget(iso, list);
       if (over) c.classList.add("over");
       if (list.length) c.classList.add("has");
       if (iso === today) c.classList.add("today");
       if (iso === state.calDay) c.classList.add("sel");
-      c.setAttribute("aria-label", (m + 1) + "月" + d + "日 " + list.length + "件" + (spent > 0 ? " 支出" + yen(spent) : "") + (over ? " 予算超え" : ""));
+      c.setAttribute("aria-label", (m + 1) + "月" + d + "日 " + list.length + "件" + (spent > 0 ? " 支出" + yenOut(spent) : "") + (over ? " 予算超え" : ""));
       TXTYPES.forEach(function (ty) { // 記録の種類ごとに点を1つ
         if (!list.some(function (t) { return t.type === ty.key; })) return;
         var dot = el('<i></i>'); dot.style.background = ty.key === "adjust" ? "#cfced2" : ty.color; c.lastChild.appendChild(dot);
@@ -1068,7 +1066,7 @@
     if (!state.calDay) { searchResults.appendChild(el('<div class="empty">日付をタップすると、その日の記録が出ます</div>')); return; }
     var sel = (byDay[state.calDay] || []).slice().sort(function (p, q) { return q.createdAt - p.createdAt; });
     var selSpent = dayExpense(sel);
-    searchResults.appendChild(el('<div class="seclbl" style="margin:2px 2px 8px">' + fmtDate(state.calDay) + '　' + sel.length + '件' + (selSpent > 0 ? '　支出 ' + yen(selSpent) : '') + '</div>'));
+    searchResults.appendChild(el('<div class="seclbl" style="margin:2px 2px 8px">' + fmtDate(state.calDay) + '　' + sel.length + '件' + (selSpent > 0 ? '　支出 ' + yenOut(selSpent) : '') + '</div>'));
     if (!sel.length) searchResults.appendChild(el('<div class="empty">この日の記録はありません</div>'));
     sel.forEach(function (t) { searchResults.appendChild(jumpCard(t, false)); });
   }
@@ -1102,7 +1100,7 @@
       var bar = el('<div class="bar" style="min-height:42px"></div>'); bar.style.background = def.color;
       var body = el('<div class="body"></div>');
       body.appendChild(el('<div class="seclbl" style="margin:0 0 4px">' + def.label + '（' + (selMonth + 1) + '月）</div>'));
-      body.appendChild(el('<div class="total" style="font-size:22px">' + yen(monthVal) + '<small>' + selYear + '年 月別</small></div>'));
+      body.appendChild(el('<div class="total" style="font-size:22px">' + (def.key === "expense" ? yenOut : yen)(monthVal) + '<small>' + selYear + '年 月別</small></div>'));
       var read = el('<div class="statread"></div>');
       read.textContent = "棒をタップで各月の額（濃い色＝選択中の月）";
       var bars = el('<div class="statbars"></div>');
@@ -1138,12 +1136,12 @@
         var k = t.category || "（項目なし）";
         catMap[k] = (catMap[k] || 0) + t.amount;
       });
-      body2.appendChild(el('<div class="bdrow"><span class="bdname">固定費</span><span class="bdamt">' + yen(fixedSum) + '</span></div>'));
-      body2.appendChild(el('<div class="bdrow"><span class="bdname">変動費</span><span class="bdamt">' + yen(varSum) + '</span></div>'));
+      body2.appendChild(el('<div class="bdrow"><span class="bdname">固定費</span><span class="bdamt">' + yenOut(fixedSum) + '</span></div>'));
+      body2.appendChild(el('<div class="bdrow"><span class="bdname">変動費</span><span class="bdamt">' + yenOut(varSum) + '</span></div>'));
       var bd = el('<div class="breakline"></div>');
       Object.keys(catMap).map(function (k) { return [k, catMap[k]]; })
         .sort(function (a, b) { return b[1] - a[1]; })
-        .forEach(function (r) { bd.appendChild(el('<div class="bdrow"><span class="bdname">' + esc(r[0]) + '</span><span class="bdamt">' + yen(r[1]) + '</span></div>')); });
+        .forEach(function (r) { bd.appendChild(el('<div class="bdrow"><span class="bdname">' + esc(r[0]) + '</span><span class="bdamt">' + yenOut(r[1]) + '</span></div>')); });
       body2.appendChild(bd);
       body2.appendChild(el('<div class="subnote" style="margin-top:8px">※記録した支出のみ。記録していない支出は含みません</div>'));
     }
@@ -1159,7 +1157,7 @@
       var bar3 = el('<div class="bar" style="min-height:42px;background:#f3b0d4"></div>');
       var body3 = el('<div class="body"></div>');
       var impTotal = imp.reduce(function (s, t) { return s + (t.amount || 0); }, 0);
-      body3.appendChild(el('<div class="seclbl" style="margin:0 0 6px">重要な支出（' + (selMonth + 1) + '月 / ' + imp.length + '件 ' + yen(impTotal) + '）</div>'));
+      body3.appendChild(el('<div class="seclbl" style="margin:0 0 6px">重要な支出（' + (selMonth + 1) + '月 / ' + imp.length + '件 ' + yenOut(impTotal) + '）</div>'));
       imp.forEach(function (t) {
         var row = el('<div class="bdrow" style="align-items:flex-start"></div>');
         var left = el('<div style="min-width:0;flex:1"></div>');
@@ -1168,7 +1166,7 @@
         left.appendChild(el('<div class="bdname" style="white-space:normal">★ ' + head + '</div>'));
         if (t.memo) left.appendChild(el('<div class="rmemo" style="margin-top:1px">' + esc(t.memo) + '</div>'));
         row.appendChild(left);
-        row.appendChild(el('<span class="bdamt">' + yen(t.amount) + '</span>'));
+        row.appendChild(el('<span class="bdamt">' + yenOut(t.amount) + '</span>'));
         body3.appendChild(row);
       });
       pad3.appendChild(bar3); pad3.appendChild(body3); card3.appendChild(pad3);
@@ -1205,7 +1203,7 @@
   /* ---------- バックアップ ---------- */
   var DAY = 86400000, REMIND_DAYS = 7;
   function backupObj() {
-    return { app: "kakeibo", version: 2, exportedAt: new Date().toISOString(), settings: { startDay: state.startDay, budget: state.budget, calExclude: state.calExclude, calFixed: state.calFixed, fixed: state.fixed }, accounts: state.accounts, txs: state.txs, trash: state.trash };
+    return { app: "kakeibo", version: 2, exportedAt: new Date().toISOString(), settings: { startDay: state.startDay, budget: state.budget, fixed: state.fixed }, accounts: state.accounts, txs: state.txs, trash: state.trash };
   }
   function exportData(host, after) {
     deliver(host, JSON.stringify(backupObj(), null, 2), "kakeibo-backup-" + todayStr() + ".json", "application/json", function () {
@@ -1288,10 +1286,10 @@
         rows.map(function (r, i) { return '<row r="' + (i + 1) + '">' + r.map(function (v, c) { return cell(v, c, i + 1, heads.indexOf(i) >= 0); }).join("") + "</row>"; }).join("") + "</sheetData></worksheet>";
     }
     var rows = [["日付", "種類", "出金元・支払い", "入金先", "項目", "金額", "固定費", "重要", "メモ"]].concat(list.map(function (t) {
-      return [{ d: t.date }, txTypeOf(t.type).label, t.fromId ? accName(t.fromId) : "", t.toId ? accName(t.toId) : "", t.category || "", t.type === "adjust" ? adjAmt(t) : t.amount, t.fixed ? "固定費" : "", t.important ? "★" : "", t.memo || ""];
+      return [{ d: t.date }, txTypeOf(t.type).label, t.fromId ? accName(t.fromId) : "", t.toId ? accName(t.toId) : "", t.category || "", txAmt(t), t.fixed ? "固定費" : "", t.important ? "★" : "", t.memo || ""];
     }));
     var o = summarize(list);
-    var sum = [["期間", slash(from) + "〜" + slash(to)], [], ["収入合計", o.income], ["支出合計", o.expense], ["　固定費", o.fixed], ["　変動費", o.variable], ["収支", o.income - o.expense], [], ["支出の項目", "金額"]].concat(o.cats);
+    var sum = [["期間", slash(from) + "〜" + slash(to)], [], ["収入合計", o.income], ["支出合計", 0 - o.expense], ["　固定費", 0 - o.fixed], ["　変動費", 0 - o.variable], ["収支", o.income - o.expense], [], ["支出の項目", "金額"]].concat(o.cats.map(function (c) { return [c[0], 0 - c[1]]; }));
     var CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
     return zipStore([
       ["[Content_Types].xml", X + '<Types xmlns="' + NS + 'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="' + CT + 'sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="' + CT + 'worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="' + CT + 'worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="' + CT + 'styles+xml"/></Types>'],
@@ -1342,14 +1340,14 @@
     var o = summarize(list), INK = "#2d2a3a", SUB = "#77757f";
     put("家計簿", L, y, 40, INK, true); y += 44;
     put(slash(from) + "〜" + slash(to) + "　" + list.length + "件", L, y, 24, SUB); y += 62;
-    [["収入", o.income], ["支出", o.expense], ["収支", o.income - o.expense]].forEach(function (v, i) {
+    [["収入", o.income], ["支出", 0 - o.expense], ["収支", o.income - o.expense]].forEach(function (v, i) {
       var x = L + i * 350; put(v[0], x, y, 20, SUB, true); put(yen(v[1]), x, y + 42, 32, INK, true);
     });
     y += 78;
-    put("支出の内わけ　固定費 " + yen(o.fixed) + "　変動費 " + yen(o.variable), L, y, 20, SUB); y += 50;
+    put("支出の内わけ　固定費 " + yenOut(o.fixed) + "　変動費 " + yenOut(o.variable), L, y, 20, SUB); y += 50;
     if (o.cats.length) {
       put("項目別の支出", L, y, 22, INK, true); y += 14; line(y, "#c9c8cc"); y += 34;
-      o.cats.forEach(function (c) { room(34); put(wrap(c[0], 21, 640)[0], L, y, 21, INK); put(yen(c[1]), L + 860, y, 21, INK, false, true); y += 34; });
+      o.cats.forEach(function (c) { room(34); put(wrap(c[0], 21, 640)[0], L, y, 21, INK); put(yenOut(c[1]), L + 860, y, 21, INK, false, true); y += 34; });
       y += 34;
     }
     room(150); put("記録", L, y, 22, INK, true); y += 44; header();
@@ -1361,7 +1359,7 @@
       var n = Math.max(a.length, m.length);
       for (var i = 0; i < n; i++) { // 長いメモはページをまたいで続ける
         room(40, true);
-        if (i === 0) { put(slash(t.date), C.date, y, 20, INK); g.fillStyle = ty.color; g.fillRect(C.type, y - 17, 6, 20); put(ty.label, C.type + 16, y, 20, INK); put(t.type === "adjust" ? yenSigned(adjAmt(t)) : yen(t.amount), C.amt, y, 21, INK, true, true); }
+        if (i === 0) { put(slash(t.date), C.date, y, 20, INK); g.fillStyle = ty.color; g.fillRect(C.type, y - 17, 6, 20); put(ty.label, C.type + 16, y, 20, INK); put(t.type === "adjust" ? yenSigned(adjAmt(t)) : yen(txAmt(t)), C.amt, y, 21, INK, true, true); }
         if (a[i]) put(a[i], C.acc, y, 20, INK);
         if (m[i]) put(m[i], C.memo, y, 20, SUB);
         y += 29;
@@ -1464,8 +1462,6 @@
       // 固定費の入っていない古いバックアップなら、今の設定のうち口座が残っているものを引き継ぐ
       var fx = Array.isArray(st.fixed) ? st.fixed.filter(function (f) { return idOk(f) && f.name; }).map(fixFixed) : state.fixed.filter(function (f) { return accById(f.fromId) && (!f.toId || accById(f.toId)); });
       state.fixed = fx; dbSetMeta("fixed", fx).then(autoFixed);
-      if (Array.isArray(st.calExclude)) { state.calExclude = st.calExclude.map(String); dbSetMeta("calExclude", state.calExclude); }
-      if (typeof st.calFixed === "boolean") { state.calFixed = st.calFixed; dbSetMeta("calFixed", st.calFixed); }
       state.cursor = periodStart(new Date(), state.startDay);
       done(accs.length, txs.length);
     }).catch(function () {}); // 失敗時は元のデータのまま
@@ -1512,7 +1508,7 @@
     runFixed().then(function (add) {
       if (!add.length) return;
       var kinds = FIXKINDS.filter(function (k) { return add.some(function (t) { return t.type === k[0]; }); });
-      state.fixedNote = add.map(function (t) { return fmtDate(t.date) + " " + (t.memo || t.category) + " " + (kinds.length > 1 ? { income: "+", expense: "-", transfer: "振替 " }[t.type] : "") + yen(t.amount); });
+      state.fixedNote = add.map(function (t) { return fmtDate(t.date) + " " + (t.memo || t.category) + " " + (kinds.length > 1 ? { income: "+", expense: "", transfer: "振替 " }[t.type] : "") + yen(txAmt(t)); });
       state.fixedNoteHead = kinds.map(function (k) { return k[1]; }).join("・");
       if (!root.querySelector(".formpad input")) renderView();
     }).catch(function () {});
@@ -1763,7 +1759,7 @@
         }
         row.appendChild(el('<span class="rtag2">' + accTypeOf(a.type).label + '</span>'));
         row.appendChild(el('<span class="accname">' + esc(a.name) + '</span>'));
-        row.appendChild(el('<span class="accbal" style="font-size:12px">' + yen(shownBal(a, bal[a.id])) + '</span>'));
+        row.appendChild(el('<span class="accbal" style="font-size:12px">' + yen(signedBal(a, bal[a.id])) + '</span>'));
         if (editing) {
           row.appendChild(el('<span class="rtag2" style="margin-left:8px;background:rgba(179,217,143,0.5)">編集中</span>'));
         } else {
@@ -1834,12 +1830,12 @@
       var fcard = el('<div class="card"></div>'), fpad = el('<div style="padding:10px 16px"></div>'), fsum = 0;
       list.forEach(function (f) {
         fsum += f.amount;
-        var row = el('<div class="accrow" style="align-items:center"><span class="fxday">' + fixedDayLabel(f.day) + '</span><span class="fxname"><span>' + esc(f.name) + '</span><small>' + esc(accName(f.fromId) + (f.toId ? " → " + accName(f.toId) : "")) + '</small></span><span class="accbal" style="font-size:12px">' + yen(f.amount) + '</span></div>');
+        var row = el('<div class="accrow" style="align-items:center"><span class="fxday">' + fixedDayLabel(f.day) + '</span><span class="fxname"><span>' + esc(f.name) + '</span><small>' + esc(accName(f.fromId) + (f.toId ? " → " + accName(f.toId) : "")) + '</small></span><span class="accbal" style="font-size:12px">' + (k[0] === "expense" ? yenOut : yen)(f.amount) + '</span></div>');
         if (fixedOpen === f.id) row.appendChild(el('<span class="rtag2" style="margin-left:8px;background:rgba(179,217,143,0.5)">編集中</span>'));
         else { var eb = el('<button class="editbtn" style="margin-left:8px">編集</button>'); eb.onclick = function () { fixedOpen = f.id; renderSettings(); }; row.appendChild(eb); }
         fpad.appendChild(row);
       });
-      fpad.appendChild(el('<div class="bdrow breakline" style="margin-top:6px"><span class="bdname">1か月の合計</span><span class="bdamt">' + yen(fsum) + '</span></div>'));
+      fpad.appendChild(el('<div class="bdrow breakline" style="margin-top:6px"><span class="bdname">1か月の合計</span><span class="bdamt">' + (k[0] === "expense" ? yenOut : yen)(fsum) + '</span></div>'));
       fcard.appendChild(fpad); settingsEl.appendChild(fcard);
     }
     var fcur = list.find(function (f) { return f.id === fixedOpen; });
@@ -1884,30 +1880,6 @@
     ppad.appendChild(preview);
     pcard.appendChild(ppad);
     settingsEl.appendChild(pcard);
-
-    // カレンダーの支出合計
-    if (state.accounts.length) {
-      settingsEl.appendChild(el('<p class="seclbl">カレンダーの支出合計</p>'));
-      var ccard = el('<div class="card"></div>'), cpad = el('<div class="calset" style="padding:10px 16px 14px"></div>');
-      cpad.appendChild(el('<div class="flabel" style="margin:4px 0 2px">含める口座</div>'));
-      state.accounts.forEach(function (a) {
-        var l = el('<label class="fcheck"><input type="checkbox" /><span class="accname">' + esc(a.name) + '</span><span class="rtag2">' + accTypeOf(a.type).label + '</span></label>');
-        var chk = l.querySelector("input");
-        chk.checked = state.calExclude.indexOf(a.id) < 0;
-        chk.onchange = function () {
-          state.calExclude = state.calExclude.filter(function (id) { return id !== a.id && accById(id); });
-          if (!chk.checked) state.calExclude.push(a.id);
-          dbSetMeta("calExclude", state.calExclude);
-        };
-        cpad.appendChild(l);
-      });
-      var fl = el('<label class="fcheck breakline" style="padding-top:12px;margin-top:6px"><input type="checkbox" /><span class="accname">固定費を含める</span></label>');
-      var fchk = fl.querySelector("input"); fchk.checked = state.calFixed;
-      fchk.onchange = function () { state.calFixed = fchk.checked; dbSetMeta("calFixed", state.calFixed); };
-      cpad.appendChild(fl);
-      cpad.appendChild(el('<p class="note" style="padding:6px 0 0">検索タブのカレンダーに出る、1日ごとの支出合計の対象です。変更はすぐに保存されます。</p>'));
-      ccard.appendChild(cpad); settingsEl.appendChild(ccard);
-    }
 
     // バックアップ
     settingsEl.appendChild(el('<p class="seclbl">バックアップ</p>'));
@@ -1989,9 +1961,7 @@
       state.txs = res[1].map(fixTx);
       if (typeof m.startDay === "number" && m.startDay >= 1 && m.startDay <= 28) state.startDay = m.startDay;
       if (typeof m.budget === "number" && m.budget >= 0) state.budget = m.budget;
-      if (Array.isArray(m.calExclude)) state.calExclude = m.calExclude;
       state.fixed = Array.isArray(m.fixed) ? m.fixed.map(fixFixed) : [];
-      if (typeof m.calFixed === "boolean") state.calFixed = m.calFixed;
       if (txTypeOf(m.addType)) state.addType = m.addType;
       if (typeof m.lastExport === "number") state.lastExport = m.lastExport;
       if (typeof m.remindOff === "string") state.remindOff = m.remindOff;
