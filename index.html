@@ -163,7 +163,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.33"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.34"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -785,17 +785,20 @@
         else if (rest / total < 0.2) g.firstChild.style.background = "#f5c19a";
         return g;
       };
-      wbody.appendChild(el('<div class="seclbl" style="margin:0 0 6px">変動費予算のこり</div>'));
-      wbody.appendChild(el('<div class="total">' + yen(left) + '<small>/ 予算 ' + yen(tb) + '</small></div>'));
+      wbody.appendChild(el('<div class="seclbl" style="margin:0 0 6px">' + (left < 0 ? '変動費（予算オーバー）' : '変動費予算のこり') + '</div>'));
+      wbody.appendChild(el('<div class="total">' + (left < 0 ? yenOut(spent) : yen(left)) + '<small>/ 予算 ' + yen(tb) + '</small></div>'));
       wbody.appendChild(gauge(left, tb));
-      wbody.appendChild(el('<div class="subnote">このサイクルの変動費 ' + yenOut(spent) + '</div>'));
+      wbody.appendChild(el('<div class="subnote">' + (left < 0 ? '予算を ' + yen(0 - left) + ' 超えています' : 'このサイクルの変動費 ' + yenOut(spent)) + '</div>'));
       var items = budgetItems();
       if (items.length) {
         var bl = el('<div class="breakline"></div>'), inSum = 0;
         items.forEach(function (f) {
           var sp = periodVarExpense(f.name), rest = f.amount - sp; inSum += sp;
-          var it = el('<div class="accbud"><div class="bdrow"><span class="bdname">' + esc(f.name) + '<small>　' + esc(accName(f.fromId)) + '</small></span><span class="bdamt">' + yen(rest) + '<small> / ' + yen(f.amount) + '</small></span></div></div>');
-          it.appendChild(gauge(rest, f.amount)); bl.appendChild(it);
+          // 残っている間は残りの額。超えたら、使った額をすべて見せて、超えた分は下に添える
+          var it = el('<div class="accbud"><div class="bdrow"><span class="bdname">' + esc(f.name) + '<small>　' + esc(accName(f.fromId)) + '</small></span><span class="bdamt">' + (rest < 0 ? yenOut(sp) : yen(rest)) + '<small> / ' + yen(f.amount) + '</small></span></div></div>');
+          it.appendChild(gauge(rest, f.amount));
+          if (rest < 0) it.appendChild(el('<div class="subnote" style="margin-top:3px">' + yen(0 - rest) + ' オーバー</div>'));
+          bl.appendChild(it);
         });
         if (spent - inSum > 0) bl.appendChild(el('<div class="subnote" style="margin-top:8px">予算のない項目の変動費 ' + yenOut(spent - inSum) + ' も合計から引いています</div>'));
         wbody.appendChild(bl);
