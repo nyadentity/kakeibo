@@ -97,6 +97,9 @@
   .fcheck { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #00000077; }
   .fcheck input { -webkit-appearance: none; appearance: none; width: 17px; height: 17px; flex-shrink: 0; border: 1px solid #00000033; border-radius: 5px; background: #ffffff center / 11px no-repeat; }
   .fcheck input:checked { border-color: #dcdade; background-color: #f2f2f2; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239b99a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.5l2.5 2.5 4.5-5.5'/%3E%3C/svg%3E"); }
+  .calcrow { display: flex; gap: 6px; margin: 0 0 12px; }
+  .calcrow button { flex: 1; border: none; border-radius: 9px; padding: 7px 0; font-size: 15px; font-weight: 600; line-height: 1.2; color: #2d2a3a; background: #00000008; cursor: pointer; }
+  .calcnote { font-size: 12px; font-weight: 600; color: #00000088; text-align: right; margin: -4px 0 12px; font-variant-numeric: tabular-nums; }
   .fnote { font-size: 10px; color: #00000066; margin: -6px 0 12px; line-height: 1.5; }
   .fbtns { display: flex; gap: 8px; }
   .fbtn { border: none; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 600; }
@@ -163,7 +166,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.34"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.35"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -268,6 +271,55 @@
   function fmtDate(iso) { if (!iso) return ""; var p = iso.split("-"); var dt = new Date(+p[0], +p[1]-1, +p[2]); return (+p[1]) + "月" + (+p[2]) + "日(" + WD[dt.getDay()] + ")"; }
   function fmtDateFull(iso) { if (!iso) return ""; var p = iso.split("-"); var dt = new Date(+p[0], +p[1]-1, +p[2]); return (+p[0]) + "/" + (+p[1]) + "/" + (+p[2]) + "(" + WD[dt.getDay()] + ")"; }
   function parseAmount(s) { var n = Math.round(Number(String(s).replace(/,/g, ""))); return isFinite(n) ? n : 0; }
+  // 金額欄の四則演算。×÷を先に計算し、円未満は四捨五入。式の途中（最後が記号）ならそこまでを計算する
+  // 戻り値：{ value: 数値（計算できないときは null）, expr: 式かどうか }
+  function calcAmount(str) {
+    var t = String(str == null ? "" : str);
+    if (t.normalize) t = t.normalize("NFKC");
+    t = t.replace(/[,\s¥円]/g, "").replace(/[×xX]/g, "*").replace(/÷/g, "/").replace(/[−ー–—‐]/g, "-").replace(/[+\-*\/]+$/, "");
+    var expr = /[+*\/()]|.-/.test(t), i = 0, bad = false;
+    function atom() {
+      if (t[i] === "-") { i++; return -atom(); }
+      if (t[i] === "+") { i++; return atom(); }
+      if (t[i] === "(") { i++; var v = sum(); if (t[i] === ")") i++; else bad = true; return v; }
+      var m = /^(\d+\.?\d*|\.\d+)/.exec(t.slice(i));
+      if (!m) { bad = true; return 0; }
+      i += m[0].length; return Number(m[0]);
+    }
+    function mul() { var v = atom(); while (!bad && (t[i] === "*" || t[i] === "/")) { var op = t[i++], w = atom(); v = op === "*" ? v * w : v / w; } return v; }
+    function sum() { var v = mul(); while (!bad && (t[i] === "+" || t[i] === "-")) { var op = t[i++], w = mul(); v = op === "+" ? v + w : v - w; } return v; }
+    if (!t || t.length > 200) return { value: null, expr: expr };
+    var val = sum();
+    if (bad || i < t.length || !isFinite(val)) return { value: null, expr: expr };
+    val = Math.round(Number(val.toPrecision(13)));
+    return { value: Math.abs(val) < 1e13 ? val || 0 : null, expr: expr };
+  }
+  // 金額欄の下に付ける ＋ − × ÷ ＝ のボタンと、計算結果の表示
+  function calcTools(inp) {
+    var box = el('<div></div>'), row = el('<div class="calcrow"></div>'), note = el('<p class="calcnote" style="display:none"></p>');
+    var show = function () {
+      var c = calcAmount(inp.value), has = inp.value.trim() !== "" && (c.expr || c.value === null);
+      note.style.display = has ? "" : "none";
+      note.textContent = !has ? "" : (c.value === null ? "計算できません。式を確認してください" : "＝ " + yen(c.value));
+    };
+    var set = function (v, at) { inp.value = v; inp.focus(); try { inp.setSelectionRange(at, at); } catch (e) {} inp.dispatchEvent(new Event("input", { bubbles: true })); };
+    [["＋", "+", "足す"], ["−", "-", "引く"], ["×", "×", "掛ける"], ["÷", "÷", "割る"], ["＝", "=", "計算する"]].forEach(function (o) {
+      var b = el('<button type="button" aria-label="' + o[2] + '">' + o[0] + '</button>');
+      b.addEventListener("mousedown", function (e) { e.preventDefault(); }); // 入力欄を選んだままにして、キーボードを閉じない
+      b.onclick = function () {
+        var v = inp.value;
+        if (o[1] === "=") { var c = calcAmount(v); if (c.value !== null) { var t = String(c.value); set(t, t.length); } return; }
+        var at = document.activeElement === inp && inp.selectionStart != null ? inp.selectionStart : v.length, end = document.activeElement === inp && inp.selectionEnd != null ? inp.selectionEnd : at;
+        var head = v.slice(0, at).replace(/[+\-×÷*\/]+$/, ""); // 記号を続けて押したら、後の記号に置き換える
+        if (!head) return;
+        set(head + o[1] + v.slice(end), head.length + 1);
+      };
+      row.appendChild(b);
+    });
+    inp.addEventListener("input", show);
+    box.appendChild(row); box.appendChild(note); show();
+    return box;
+  }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); }
   function el(html) { var t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
   function validDate(iso) { // 実在する日付で、1900〜2100年のものだけ
@@ -606,19 +658,25 @@
     var amtInp = null;
     if (type !== "adjust") {
       var af = el('<div class="ffield amt"><div class="flabel">金額</div></div>');
-      amtInp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="0" />');
+      amtInp = el('<input class="finp amt" type="text" inputmode="decimal" autocomplete="off" placeholder="0" />');
       if (tx && tx.amount) amtInp.value = tx.amount;
       else if (opts.draft) amtInp.value = opts.draft.amount;
       af.appendChild(amtInp); row1.appendChild(af);
     }
     wrap.appendChild(row1);
+    if (amtInp) wrap.appendChild(calcTools(amtInp));
 
     var fromSel = null, toSel = null, catInp = null, impChk = null, actualInp = null, adjNote = null;
     function adjActual() {
-      var a = accById(toSel.value), v = parseAmount(actualInp.value);
+      var a = accById(toSel.value), v = calcAmount(actualInp.value).value || 0;
       return enteredBal(a ? a.type : "", v);
     }
 
+    function badAmt() {
+      var v = calcAmount(amtInp.value).value;
+      if (v !== null) alert("金額が " + yen(v) + " です。1円以上になるようにしてください。");
+      amtInp.focus();
+    }
     function fieldRow(label, node) {
       var f = el('<div class="ffield" style="margin-bottom:12px"><div class="flabel">' + label + '</div></div>');
       f.appendChild(node); return f;
@@ -665,9 +723,9 @@
       toSel = accSelect(state.accounts, tx ? tx.toId : "", "調整する口座");
       wrap.appendChild(fieldRow("口座", toSel));
       if (!tx) {
-        actualInp = el('<input class="finp amt" type="number" inputmode="numeric" placeholder="0" />');
+        actualInp = el('<input class="finp amt" type="text" inputmode="decimal" autocomplete="off" placeholder="0" />');
         var actRow = fieldRow("実際の残高", actualInp);
-        wrap.appendChild(actRow);
+        wrap.appendChild(actRow); wrap.appendChild(calcTools(actualInp));
         adjNote = el('<p class="fnote"></p>');
         wrap.appendChild(adjNote);
         var updAdj = function () {
@@ -676,7 +734,7 @@
           actRow.querySelector(".flabel").textContent = at === "card" ? "実際の未払い額" : (at === "loan" ? "実際の借金の残り" : "実際の残高");
           if (!a) { adjNote.textContent = ""; return; }
           var cur = bal[a.id] || 0;
-          adjNote.textContent = "現在の記録 " + yen(signedBal(a, cur)) + (actualInp.value !== "" ? (" → 調整後 " + yen(signedBal(a, adjActual())) + "（差額 " + yenSigned(signedBal(a, adjActual() - cur)) + "）") : "");
+          adjNote.textContent = "現在の記録 " + yen(signedBal(a, cur)) + (calcAmount(actualInp.value).value !== null ? (" → 調整後 " + yen(signedBal(a, adjActual())) + "（差額 " + yenSigned(signedBal(a, adjActual() - cur)) + "）") : "");
         };
         toSel.addEventListener("change", updAdj);
 
@@ -710,27 +768,27 @@
       var out;
       if (type === "income") {
         if (!toSel.value) { toSel.focus(); return; }
-        var a1 = parseAmount(amtInp.value); if (a1 <= 0) { amtInp.focus(); return; }
+        var a1 = calcAmount(amtInp.value).value; if (!(a1 > 0)) { badAmt(); return; }
         out = { type: "income", toId: toSel.value, amount: a1 };
       } else if (type === "transfer") {
         if (!fromSel.value) { fromSel.focus(); return; }
         if (!toSel.value || toSel.value === fromSel.value) { toSel.focus(); return; }
-        var a2 = parseAmount(amtInp.value); if (a2 <= 0) { amtInp.focus(); return; }
+        var a2 = calcAmount(amtInp.value).value; if (!(a2 > 0)) { badAmt(); return; }
         out = { type: "transfer", fromId: fromSel.value, toId: toSel.value, amount: a2 };
       } else if (type === "expense") {
         if (!fromSel.value) { fromSel.focus(); return; }
-        var a3 = parseAmount(amtInp.value); if (a3 <= 0) { amtInp.focus(); return; }
+        var a3 = calcAmount(amtInp.value).value; if (!(a3 > 0)) { badAmt(); return; }
         out = { type: "expense", fromId: fromSel.value, amount: a3, category: catInp.value.trim(), fixed: !!(tx && tx.fixed), important: impChk.checked };
       } else if (type === "cardpay") {
         if (!fromSel.value) { fromSel.focus(); return; }
         if (!toSel.value) { toSel.focus(); return; }
-        var a4 = parseAmount(amtInp.value); if (a4 <= 0) { amtInp.focus(); return; }
+        var a4 = calcAmount(amtInp.value).value; if (!(a4 > 0)) { badAmt(); return; }
         out = { type: "cardpay", fromId: fromSel.value, toId: toSel.value, amount: a4 };
       } else if (type === "adjust") {
         if (!toSel.value) { toSel.focus(); return; }
         if (tx) { out = { type: "adjust", toId: toSel.value, amount: tx.amount }; }
         else {
-          if (actualInp.value === "") { actualInp.focus(); return; }
+          if (calcAmount(actualInp.value).value === null) { actualInp.focus(); return; }
           var cur = bal[toSel.value] || 0;
           var delta = adjActual() - cur;
           if (delta === 0) { adjNote.textContent = "記録と実際の残高が同じなので、調整は不要です。"; return; }
