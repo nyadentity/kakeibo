@@ -99,6 +99,7 @@
   .fcheck input:checked { border-color: #dcdade; background-color: #f2f2f2; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239b99a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.5l2.5 2.5 4.5-5.5'/%3E%3C/svg%3E"); }
   .gaprow { padding: 7px 0; gap: 10px; color: #2d2a3a; cursor: pointer; }
   .gaprow small { white-space: normal; line-height: 1.5; }
+  .bdname small { font-size: 10px; color: #00000059; }
   .calcrow { display: flex; gap: 6px; margin: 0 0 12px; }
   .calcrow button { flex: 1; border: none; border-radius: 9px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; background: #00000008; cursor: pointer; }
   .calcrow svg { display: block; fill: none; stroke: #00000055; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; } /* 人格メモのアイコンと同じ線 */
@@ -169,7 +170,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.40"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.41"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -1190,6 +1191,26 @@
   }
 
   /* ---------- 統計 ---------- */
+  // 内訳の行：固定費・固定収入を設定の順番で先に出し、そのあとに残りを金額の大きい順で出す
+  // 設定から消した固定費など、設定にない固定の分は、固定のまとまりの最後に入れる
+  function breakdownRows(box, list, kind, isFixed, keyOf, fmt) {
+    var bySet = Object.create(null), fixRest = Object.create(null), rest = Object.create(null), sets = fixedList(kind);
+    list.forEach(function (t) {
+      var f = t.id.indexOf("fx-") === 0 ? sets.find(function (x) { return x.id === t.id.slice(3, t.id.lastIndexOf("-")); }) : null;
+      var map = f ? bySet : (isFixed(t) ? fixRest : rest), k = f ? f.id : keyOf(t);
+      map[k] = (map[k] || 0) + (t.amount || 0);
+    });
+    var sorted = function (m) { return Object.keys(m).map(function (k) { return [esc(k), m[k]]; }).sort(function (a, b) { return b[1] - a[1]; }); };
+    var first = sets.filter(function (f) { return f.id in bySet; }).map(function (f) {
+      return [esc(f.name) + (f.category && f.category !== f.name ? '<small>　' + esc(f.category) + '</small>' : ''), bySet[f.id]];
+    }).concat(sorted(fixRest));
+    [first, sorted(rest)].forEach(function (rows) {
+      if (!rows.length) return;
+      var g = el('<div class="breakline"></div>');
+      rows.forEach(function (r) { g.appendChild(el('<div class="bdrow"><span class="bdname">' + r[0] + '</span><span class="bdamt">' + fmt(r[1]) + '</span></div>')); });
+      box.appendChild(g);
+    });
+  }
   function renderStats() {
     statsEl.innerHTML = "";
     var sd = state.startDay;
@@ -1246,20 +1267,16 @@
     if (!inc.length) {
       bodyI.appendChild(el('<div class="empty" style="padding:14px 0">この月に記録された収入はありません</div>'));
     } else {
-      var fixInc = 0, othInc = 0, incMap = Object.create(null);
+      var fixInc = 0, othInc = 0;
       inc.forEach(function (t) {
         if (t.id.indexOf("fx-") === 0) fixInc += t.amount; else othInc += t.amount;
-        var k = (t.memo || "").trim().replace(/\s+/g, " ") || "メモなし（" + accName(t.toId) + "）";
-        incMap[k] = (incMap[k] || 0) + t.amount;
       });
       bodyI.appendChild(el('<div class="bdrow"><span class="bdname">固定収入</span><span class="bdamt">' + yen(fixInc) + '</span></div>'));
       bodyI.appendChild(el('<div class="bdrow"><span class="bdname">そのほかの収入</span><span class="bdamt">' + yen(othInc) + '</span></div>'));
-      var bdI = el('<div class="breakline"></div>');
-      Object.keys(incMap).map(function (k) { return [k, incMap[k]]; })
-        .sort(function (a, b) { return b[1] - a[1]; })
-        .forEach(function (r) { bdI.appendChild(el('<div class="bdrow"><span class="bdname">' + esc(r[0]) + '</span><span class="bdamt">' + yen(r[1]) + '</span></div>')); });
-      bodyI.appendChild(bdI);
-      bodyI.appendChild(el('<div class="subnote" style="margin-top:8px">※メモが同じ収入をまとめています</div>'));
+      breakdownRows(bodyI, inc, "income", function (t) { return t.id.indexOf("fx-") === 0; }, function (t) {
+        return (t.memo || "").trim().replace(/\s+/g, " ") || "メモなし（" + accName(t.toId) + "）";
+      }, yen);
+      bodyI.appendChild(el('<div class="subnote" style="margin-top:8px">※固定収入のほかは、メモが同じ収入をまとめています</div>'));
     }
     statsEl.appendChild(cardI);
 
@@ -1273,20 +1290,14 @@
     if (!exp.length) {
       body2.appendChild(el('<div class="empty" style="padding:14px 0">この月に記録された支出はありません</div>'));
     } else {
-      var fixedSum = 0, varSum = 0, catMap = Object.create(null);
+      var fixedSum = 0, varSum = 0;
       exp.forEach(function (t) {
         if (t.fixed) fixedSum += t.amount; else varSum += t.amount;
-        var k = t.category || "（項目なし）";
-        catMap[k] = (catMap[k] || 0) + t.amount;
       });
       body2.appendChild(el('<div class="bdrow"><span class="bdname">固定費</span><span class="bdamt">' + yenOut(fixedSum) + '</span></div>'));
       body2.appendChild(el('<div class="bdrow"><span class="bdname">変動費</span><span class="bdamt">' + yenOut(varSum) + '</span></div>'));
-      var bd = el('<div class="breakline"></div>');
-      Object.keys(catMap).map(function (k) { return [k, catMap[k]]; })
-        .sort(function (a, b) { return b[1] - a[1]; })
-        .forEach(function (r) { bd.appendChild(el('<div class="bdrow"><span class="bdname">' + esc(r[0]) + '</span><span class="bdamt">' + yenOut(r[1]) + '</span></div>')); });
-      body2.appendChild(bd);
-      body2.appendChild(el('<div class="subnote" style="margin-top:8px">※記録した支出のみ。記録していない支出は含みません</div>'));
+      breakdownRows(body2, exp, "expense", function (t) { return !!t.fixed; }, function (t) { return t.category || NOCAT; }, yenOut);
+      body2.appendChild(el('<div class="subnote" style="margin-top:8px">※変動費は項目ごとの合計です。項目を入れていない支出は「（項目なし）」に入ります</div>'));
     }
     pad2.appendChild(bar2); pad2.appendChild(body2); card2.appendChild(pad2);
     statsEl.appendChild(card2);
