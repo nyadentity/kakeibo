@@ -98,7 +98,8 @@
   .fcheck input { -webkit-appearance: none; appearance: none; width: 17px; height: 17px; flex-shrink: 0; border: 1px solid #00000033; border-radius: 5px; background: #ffffff center / 11px no-repeat; }
   .fcheck input:checked { border-color: #dcdade; background-color: #f2f2f2; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239b99a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.5l2.5 2.5 4.5-5.5'/%3E%3C/svg%3E"); }
   .calcrow { display: flex; gap: 6px; margin: 0 0 12px; }
-  .calcrow button { flex: 1; border: none; border-radius: 9px; padding: 7px 0; font-size: 15px; font-weight: 600; line-height: 1.2; color: #2d2a3a; background: #00000008; cursor: pointer; }
+  .calcrow button { flex: 1; border: none; border-radius: 9px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; background: #00000008; cursor: pointer; }
+  .calcrow svg { display: block; fill: none; stroke: #00000055; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; } /* 人格メモのアイコンと同じ線 */
   .calcnote { font-size: 12px; font-weight: 600; color: #00000088; text-align: right; margin: -4px 0 12px; font-variant-numeric: tabular-nums; }
   .fnote { font-size: 10px; color: #00000066; margin: -6px 0 12px; line-height: 1.5; }
   .fbtns { display: flex; gap: 8px; }
@@ -166,7 +167,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.35"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.37"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -303,8 +304,9 @@
       note.textContent = !has ? "" : (c.value === null ? "計算できません。式を確認してください" : "＝ " + yen(c.value));
     };
     var set = function (v, at) { inp.value = v; inp.focus(); try { inp.setSelectionRange(at, at); } catch (e) {} inp.dispatchEvent(new Event("input", { bubbles: true })); };
-    [["＋", "+", "足す"], ["−", "-", "引く"], ["×", "×", "掛ける"], ["÷", "÷", "割る"], ["＝", "=", "計算する"]].forEach(function (o) {
-      var b = el('<button type="button" aria-label="' + o[2] + '">' + o[0] + '</button>');
+    [['<path d="M12 5.5v13M5.5 12h13"/>', "+", "足す"], ['<path d="M5.5 12h13"/>', "-", "引く"], ['<path d="M7 7l10 10M17 7L7 17"/>', "×", "掛ける"],
+      ['<path d="M5.5 12h13"/><path d="M12 6.5v.01M12 17.5v.01" stroke-width="3"/>', "÷", "割る"], ['<path d="M5.5 9h13M5.5 15h13"/>', "=", "計算する"]].forEach(function (o) {
+      var b = el('<button type="button" aria-label="' + o[2] + '"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">' + o[0] + '</svg></button>');
       b.addEventListener("mousedown", function (e) { e.preventDefault(); }); // 入力欄を選んだままにして、キーボードを閉じない
       b.onclick = function () {
         var v = inp.value;
@@ -412,16 +414,17 @@
   }
 
   /* ---------- 残高計算 ---------- */
-  function balances() {
+  function balances(accs, txs) { // 省略時は今のデータ。種類を変えたあとの残高を先に計算するときだけ渡す
+    accs = accs || state.accounts; txs = txs || state.txs;
+    var typeOf = Object.create(null); accs.forEach(function (a) { typeOf[a.id] = a.type; });
     var map = {};
-    state.accounts.forEach(function (a) { map[a.id] = a.initBalance || 0; });
-    state.txs.forEach(function (t) {
+    accs.forEach(function (a) { map[a.id] = a.initBalance || 0; });
+    txs.forEach(function (t) {
       var amt = t.amount || 0;
       if (t.type === "income") { if (map[t.toId] != null) map[t.toId] += amt; }
       else if (t.type === "transfer") { if (map[t.fromId] != null) map[t.fromId] -= amt; if (map[t.toId] != null) map[t.toId] += amt; }
       else if (t.type === "expense") {
-        var a = accById(t.fromId);
-        if (map[t.fromId] != null) map[t.fromId] += (a && a.type === "card") ? amt : -amt;
+        if (map[t.fromId] != null) map[t.fromId] += typeOf[t.fromId] === "card" ? amt : -amt;
       }
       else if (t.type === "cardpay") { if (map[t.fromId] != null) map[t.fromId] -= amt; if (map[t.toId] != null) map[t.toId] -= amt; }
       else if (t.type === "adjust") { if (map[t.toId] != null) map[t.toId] += amt; }
@@ -683,7 +686,9 @@
     }
 
     if (type === "income") {
-      toSel = accSelect(assetAccs(), tx ? tx.toId : "", "入金先の口座");
+      var inAccs = assetAccs();
+      if (tx && accById(tx.toId) && inAccs.indexOf(accById(tx.toId)) < 0) inAccs = inAccs.concat([accById(tx.toId)]); // 種類を借金に変えた口座の記録も直せるように
+      toSel = accSelect(inAccs, tx ? tx.toId : "", "入金先の口座");
       wrap.appendChild(fieldRow("入金先", toSel));
     } else if (type === "transfer") {
       fromSel = accSelect(nonCardAccs(), tx ? tx.fromId : "", "出金元の口座");
@@ -1711,6 +1716,28 @@
     return card;
   }
 
+  // 口座の種類の変更。カードだけは残高の向き（未払いがプラス）と使える記録が違うので、カードとの間で変えるときは記録も合わせて直す
+  function typeChangeBlock(acc, t) { // 変えられない理由（なければ ""）
+    var fx = state.fixed.filter(function (f) {
+      var k = kindOf(f), used = f.fromId === acc.id || (k === "transfer" && f.toId === acc.id);
+      return used && ((k === "income" && (t === "card" || t === "loan")) || (k === "transfer" && t === "card"));
+    });
+    if (fx.length) return "固定収入・固定振替（" + fx.map(function (f) { return f.name; }).join("、") + "）に使っているため、「" + accTypeOf(t).label + "」には変えられません。先にそちらの口座を変えてください。";
+    if (t === "card") {
+      var bad = function (x) { return (x.type === "income" && x.toId === acc.id) || ((x.type === "transfer" || x.type === "cardpay") && x.fromId === acc.id); };
+      var n = state.txs.filter(bad).length, m = state.trash.filter(function (x) { return bad(x.tx); }).length;
+      if (n + m) return "カードでは使えない記録（収入、この口座からの振替・引き落とし）が" + (n + m) + "件" + (m ? "（うちごみ箱に" + m + "件）" : "") + "あるため、カードには変えられません。";
+    }
+    return "";
+  }
+  function convertTx(x, id, t) { // カードとの間で種類を変えるときの記録の直し。直す必要がなければそのまま返す
+    if (x.toId !== id) return x;
+    if (x.type === "adjust") return Object.assign({}, x, { amount: 0 - x.amount });
+    if (t === "card" && x.type === "transfer") return Object.assign({}, x, { type: "cardpay" });
+    if (t !== "card" && x.type === "cardpay") return Object.assign({}, x, { type: "transfer" });
+    return x;
+  }
+
   function accountForm(acc) {
     var isNew = !acc;
     var bal = balances();
@@ -1724,9 +1751,9 @@
       if (acc && acc.type === t.key) o.setAttribute("selected", "");
       typeSel.appendChild(o);
     });
-    if (!isNew) typeSel.setAttribute("disabled", "");
     var tf = el('<div class="ffield" style="margin-bottom:12px"><div class="flabel">種類</div></div>');
     tf.appendChild(typeSel); pad.appendChild(tf);
+    var typeNote = el('<p class="fnote" style="display:none"></p>'); pad.appendChild(typeNote);
 
     var nameInp = el('<input class="finp" type="text" placeholder="例：〇〇銀行、自分の財布、PayPay" />');
     if (acc) nameInp.value = acc.name;
@@ -1755,13 +1782,15 @@
     function syncType() {
       var t = typeSel.value;
       cardOpts.style.display = t === "card" ? "" : "none";
+      typeNote.style.display = acc && acc.type !== t ? "" : "none";
+      typeNote.textContent = "種類を変えます。下の金額を「" + (t === "card" ? "今の未払い額" : (t === "loan" ? "今の借金の残り" : "今の残高")) + "」として保存するので、確認してください。";
       balLbl.textContent = t === "card" ? "現在の未払い額" : (t === "loan" ? "現在の借金の残り" : "現在の残高");
 
       nameInp.placeholder = t === "loan" ? "借りた先（例：家族、〇〇カードローン）" : "例：〇〇銀行、自分の財布、PayPay";
     }
     if (acctDraft) {
       nameInp.value = acctDraft[0]; balInp.value = acctDraft[1]; 
-      pdSel.value = acctDraft[2]; srcSel.value = acctDraft[3];
+      pdSel.value = acctDraft[2]; srcSel.value = acctDraft[3]; typeSel.value = acctDraft[4];
       acctDraft = null;
     }
     typeSel.addEventListener("change", syncType);
@@ -1777,7 +1806,7 @@
       if (pos <= 0) up.setAttribute("disabled", "");
       if (pos >= state.accounts.length - 1) down.setAttribute("disabled", "");
       var move = function (dir) {
-        acctDraft = [nameInp.value, balInp.value, pdSel.value, srcSel.value];
+        acctDraft = [nameInp.value, balInp.value, pdSel.value, srcSel.value, typeSel.value];
         moveAccount(acc.id, dir);
       };
       up.onclick = function () { move(-1); };
@@ -1812,6 +1841,32 @@
     cb.onclick = function () { acctFormOpen = null; renderSettings(); };
     btns.appendChild(cb);
     var sb = el('<button class="fbtn save">保存</button>');
+    function changeType(name, t) {
+      var why = typeChangeBlock(acc, t);
+      if (why) { alert(why); return; }
+      var cur = bal[acc.id] || 0, flip = (acc.type === "card") !== (t === "card");
+      var target = balInp.value === "" ? (flip ? 0 - cur : cur) : enteredBal(t, parseAmount(balInp.value));
+      var conv = function (x) { return flip ? convertTx(x, acc.id, t) : x; };
+      var a = Object.assign({}, acc, { name: name, type: t, initBalance: 0 });
+      delete a.payDay; delete a.payFrom;
+      if (t === "card") { a.payDay = pdSel.value ? parseInt(pdSel.value, 10) : null; a.payFrom = srcSel.value && srcSel.value !== acc.id ? srcSel.value : null; }
+      var txs = state.txs.map(conv), changed = txs.filter(function (x, i) { return x !== state.txs[i]; });
+      var trash = state.trash.map(function (x) { return { tx: conv(x.tx), at: x.at }; });
+      a.initBalance = target - (balances([a], txs)[a.id] || 0); // 入力した残高に合わせる
+      // 銀行でなくなるなら、カードの引き落とし口座の指定を外す
+      var others = acc.type === "bank" ? state.accounts.filter(function (x) { return x.id !== acc.id && x.payFrom === acc.id; }).map(function (x) { return Object.assign({}, x, { payFrom: null }); }) : [];
+      if (!confirm("「" + name + "」の種類を「" + accTypeOf(acc.type).label + "」から「" + accTypeOf(t).label + "」に変えます。\n変えたあとの残高：" + yen(signedBal(a, target)) +
+        (changed.some(function (x) { return x.type !== "adjust"; }) ? "\nこの口座の" + (t === "card" ? "振替は「引き落とし」" : "引き落としは「振替」") + "の記録に変わります。" : "") + (others.length ? "\nカードの引き落とし口座の設定からは外れます。" : ""))) return;
+      sb.disabled = true;
+      runWrite([ACC, TX, META], function (w) {
+        [a].concat(others).forEach(function (x) { w.objectStore(ACC).put(x); });
+        changed.forEach(function (x) { w.objectStore(TX).put(x); });
+        w.objectStore(META).put({ key: "trash", value: trash });
+      }).then(function () {
+        state.accounts = state.accounts.map(function (x) { return x.id === a.id ? a : (others.find(function (o) { return o.id === x.id; }) || x); });
+        state.txs = txs; state.trash = trash; acctFormOpen = null; renderSettings();
+      }, function () { sb.disabled = false; });
+    }
     sb.onclick = function () {
       var name = nameInp.value.trim();
       if (!name) { nameInp.focus(); return; }
@@ -1819,6 +1874,7 @@
       var entered = parseAmount(balInp.value);
       entered = enteredBal(t, entered);
       if (!isNew && (balInp.value === "" || balInp.value === String(shownBal(acc, bal[acc.id])))) entered = bal[acc.id] || 0; // 空欄や、触っていないときは残高を変えない
+      if (!isNew && t !== acc.type) { changeType(name, t); return; }
       var a;
       if (isNew) {
         a = { id: uid(), name: name, type: t, initBalance: entered, order: nextOrder(), createdAt: Date.now() };
