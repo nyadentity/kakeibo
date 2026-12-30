@@ -170,7 +170,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.41"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.42"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -236,12 +236,6 @@
   function dbPutAll(store, list) { return list.length ? runWrite([store], function (t) { list.forEach(function (v) { t.objectStore(store).put(v); }); }) : Promise.resolve(); }
   function dbAll(store) { return runTx([store], "readonly", function (t) { return t.objectStore(store).getAll(); }); }
   function dbPut(store, v) { return runWrite([store], function (t) { t.objectStore(store).put(v); }); }
-  function dbDel(store, id) { return runWrite([store], function (t) { t.objectStore(store).delete(id); }); }
-  function dbReplaceAll(accs, txs) { return runWrite([ACC, TX], function (t) {
-    var a = t.objectStore(ACC), x = t.objectStore(TX);
-    a.clear(); x.clear();
-    accs.forEach(function (v) { a.put(v); }); txs.forEach(function (v) { x.put(v); });
-  }); }
   function dbSetMeta(key, value) { return dbPut(META, { key: key, value: value }); }
 
   /* ---------- 定数 ---------- */
@@ -557,16 +551,18 @@
   function renderDate() { subEl.textContent = new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }); }
   // 開いたまま日付が変わったら、日付と「今月」を更新する
   function checkDay() {
-    if (document.visibilityState !== "visible" || shownDay === todayStr() || root.querySelector(".formpad input")) return;
+    if (document.visibilityState !== "visible" || !state.loaded || shownDay === todayStr() || root.querySelector(".formpad input")) return;
     shownDay = todayStr(); renderDate(); autoFixed();
     state.cursor = periodStart(new Date(), state.startDay); state.statsCursor = null; state.calMonth = null; state.calDay = todayStr();
     renderView();
   }
   document.addEventListener("visibilitychange", function () { checkDay(); if (document.visibilityState === "visible") syncIfStale(); });
 
+  setInterval(checkDay, 60000); // 画面を開いたまま0時を過ぎたとき、入力を終えたあとにも反映する
+
   function closeForms() { state.adding = false; state.editingId = null; }
   function setActive(key) {
-    closeForms(); acctFormOpen = null; acctDraft = null; fixedOpen = null;
+    closeForms(); acctFormOpen = null; acctDraft = null; fixedOpen = null; fixedDraft = null;
     state.active = key; syncIfStale();
     if (key === "home" || key === "history") state.lastMain = key; // ごみ箱は覚えない
     renderView();
@@ -596,6 +592,7 @@
     if (!isMain) addArea.innerHTML = "";
     if (state.active !== "history") histList.innerHTML = "";
     if (state.active !== "search") searchResults.innerHTML = "";
+    if (state.active !== "settings") settingsEl.innerHTML = ""; // 残すと、日付の切り替えや固定費の自動記録が「入力中」とみなされて止まる
     if (state.active === "trash") renderTrash();
     else if (isMain) { renderAddArea(); if (state.active === "home") renderHome(); else renderHistory(); }
     else if (state.active === "search") renderSearchResults();
@@ -1603,21 +1600,27 @@
     var dropped = parsed.accounts.length + parsed.txs.length - accs.length - txs.length;
     if (!accs.length && !txs.length) { alert("このファイルには復元できる内容がありません。今のデータはそのままです。"); return; }
     if ((dropped || state.accounts.length || state.txs.length) && !confirm("今あるデータはすべて、このバックアップの内容（口座" + accs.length + "件・記録" + txs.length + "件）に置き換わります。" + (dropped ? "\n読み取れない" + dropped + "件は復元されません。" : "") + "\nこの操作は取り消せません。復元しますか？")) return;
-    dbReplaceAll(accs, txs).then(function () {
-      state.accounts = accs; state.txs = txs; state.statsCursor = null; acctFormOpen = null; acctDraft = null; fixedOpen = null; state.fixedNote = null;
+    var st = parsed.settings || {}, hasAcc = function (id) { return !id || accs.some(function (a) { return a.id === id; }); };
+    var sday = typeof st.startDay === "number" && st.startDay >= 1 && st.startDay <= 28 ? Math.floor(st.startDay) : state.startDay;
+    var budget = typeof st.budget === "number" && st.budget >= 0 ? st.budget : 0;
+    // ごみ箱：口座が残っていて、記録と重ならないものだけ
+    var tr = (Array.isArray(parsed.trash) ? parsed.trash : state.trash).filter(function (x) { return x && x.tx && idOk(x.tx) && txTypeOf(x.tx.type) && validDate(x.tx.date); }).map(function (x) { return { tx: fixTx(x.tx), at: toNum(x.at) }; })
+      .filter(function (x) { return !seenT[x.tx.id] && hasAcc(x.tx.fromId) && hasAcc(x.tx.toId); });
+    // 固定費の入っていない古いバックアップなら、今の設定のうち口座が残っているものを引き継ぐ
+    var fx = Array.isArray(st.fixed) ? st.fixed.filter(function (f) { return idOk(f) && f.name; }).map(fixFixed) : state.fixed.filter(function (f) { return hasAcc(f.fromId) && hasAcc(f.toId); });
+    // 記録と設定をまとめて1回で書き込む。途中で失敗したら全部元のまま
+    runWrite([ACC, TX, META], function (t) {
+      var a = t.objectStore(ACC), x = t.objectStore(TX), mt = t.objectStore(META);
+      a.clear(); x.clear();
+      accs.forEach(function (v) { a.put(v); }); txs.forEach(function (v) { x.put(v); });
+      [["startDay", sday], ["budget", budget], ["trash", tr], ["fixed", fx]].forEach(function (v) { mt.put({ key: v[0], value: v[1] }); });
+    }).then(function () {
+      state.accounts = accs; state.txs = txs; state.startDay = sday; state.budget = budget; state.trash = tr; state.fixed = fx;
+      state.statsCursor = null; acctFormOpen = null; acctDraft = null; fixedOpen = null; fixedDraft = null; state.fixedNote = null;
       ensureOrder(); sortAccounts();
-      var st = parsed.settings || {};
-      if (typeof st.startDay === "number" && st.startDay >= 1 && st.startDay <= 28) { state.startDay = st.startDay; dbSetMeta("startDay", st.startDay); }
-      state.budget = typeof st.budget === "number" && st.budget >= 0 ? st.budget : 0; dbSetMeta("budget", state.budget);
-      // ごみ箱：口座が残っていて、記録と重ならないものだけ
-      var tr = (Array.isArray(parsed.trash) ? parsed.trash : state.trash).filter(function (x) { return x && x.tx && idOk(x.tx) && txTypeOf(x.tx.type) && validDate(x.tx.date); }).map(function (x) { return { tx: fixTx(x.tx), at: toNum(x.at) }; })
-        .filter(function (x) { return !seenT[x.tx.id] && [x.tx.fromId, x.tx.toId].every(function (id) { return !id || accById(id); }); });
-      state.trash = tr; dbSetMeta("trash", tr).catch(function () {});
-      // 固定費の入っていない古いバックアップなら、今の設定のうち口座が残っているものを引き継ぐ
-      var fx = Array.isArray(st.fixed) ? st.fixed.filter(function (f) { return idOk(f) && f.name; }).map(fixFixed) : state.fixed.filter(function (f) { return accById(f.fromId) && (!f.toId || accById(f.toId)); });
-      state.fixed = fx; dbSetMeta("fixed", fx).then(autoFixed);
       state.cursor = periodStart(new Date(), state.startDay);
       done(accs.length, txs.length);
+      autoFixed();
     }).catch(function () {}); // 失敗時は元のデータのまま
   }
 
@@ -1720,7 +1723,7 @@
   // 並び順：動かすまでは日付順。動かした後はその順で、新しく足した分は最後
   function fixedList(kind) {
     return state.fixed.filter(function (f) { return kindOf(f) === kind; }).sort(function (a, b) {
-      return a.ord && b.ord ? a.ord - b.ord : (a.ord ? -1 : (b.ord ? 1 : a.day - b.day));
+      return a.ord && b.ord ? a.ord - b.ord : (a.ord ? -1 : (b.ord ? 1 : (kind === "budget" ? 0 : a.day - b.day))); // 予算には日付がないので追加した順
     });
   }
   var fixedDraft = null; // 並べ替え中の入力途中の内容
@@ -1782,7 +1785,7 @@
       var move = function (dir) {
         up.disabled = down.disabled = true;
         var draft = [nameInp.value, amtInp.value, daySel.value, accSel.value, catInp.value, tr ? toSel.value : ""];
-        moveFixed(f, dir).then(function () { fixedDraft = draft; renderSettings(); }, function () { up.disabled = pos <= 0; down.disabled = pos >= mates.length - 1; });
+        moveFixed(f, dir).then(function () { if (fixedOpen === f.id) { fixedDraft = draft; renderSettings(); } }, function () { up.disabled = pos <= 0; down.disabled = pos >= mates.length - 1; });
       };
       up.onclick = function () { move(-1); }; down.onclick = function () { move(1); };
       mrow.appendChild(up); mrow.appendChild(down); field("並び順", mrow);
@@ -1972,7 +1975,9 @@
       var t = typeSel.value;
       var entered = parseAmount(balInp.value);
       entered = enteredBal(t, entered);
-      if (!isNew && (balInp.value === "" || balInp.value === String(shownBal(acc, bal[acc.id])))) entered = bal[acc.id] || 0; // 空欄や、触っていないときは残高を変えない
+      var untouched = !isNew && (balInp.value === "" || balInp.value === String(shownBal(acc, bal[acc.id])));
+      bal = balances(); // フォームを開いている間に記録が増えていることがあるので、今の残高で計算する
+      if (untouched) { entered = bal[acc.id] || 0; if (balInp.value !== "") balInp.value = shownBal(acc, bal[acc.id]); } // 空欄や、触っていないときは残高を変えない
       if (!isNew && t !== acc.type) { changeType(name, t); return; }
       var a;
       if (isNew) {
@@ -2018,7 +2023,7 @@
         }
         row.appendChild(el('<span class="rtag2">' + accTypeOf(a.type).label + '</span>'));
         row.appendChild(el('<span class="accname">' + esc(a.name) + '</span>'));
-        row.appendChild(el('<span class="accbal" style="font-size:12px">' + yen(signedBal(a, bal[a.id])) + '</span>'));
+        row.appendChild(el('<span class="accbal" data-acc="' + esc(a.id) + '" style="font-size:12px">' + yen(signedBal(a, bal[a.id])) + '</span>'));
         if (editing) {
           row.appendChild(el('<span class="rtag2" style="margin-left:8px;background:rgba(179,217,143,0.5)">編集中</span>'));
         } else {
@@ -2088,6 +2093,8 @@
       gcard.appendChild(gpad); settingsEl.appendChild(gcard);
       var paintGaps = function (gaps, text) { // gaps: null は最初の状態
         gpad.innerHTML = "";
+        var nb = balances(); // 上の口座一覧の残高も合わせる（開いているフォームの入力は消さない）
+        settingsEl.querySelectorAll("[data-acc]").forEach(function (x) { var a = accById(x.dataset.acc); if (a) x.textContent = yen(signedBal(a, nb[a.id])); });
         if (!gaps || !gaps.length) {
           gpad.appendChild(el('<p class="note" style="padding:0 0 10px">固定収入・固定費・固定振替が記録されていないときや、変えた設定を今月の記録にも使いたいときに押します。変える前に内容を確認できます。</p>'));
           var gb = el('<button class="sbtn" style="width:100%">反映し直す</button>');
@@ -2209,7 +2216,9 @@
             t.objectStore(ACC).clear(); t.objectStore(TX).clear();
             t.objectStore(META).put({ key: "fixed", value: [] });
             t.objectStore(META).put({ key: "trash", value: [] });
+            t.objectStore(META).put({ key: "budget", value: 0 });
           }).then(function () {
+            state.budget = 0;
             state.trash = []; state.fixed = []; state.fixedNote = null;
             state.accounts = []; state.txs = []; confirming = false; paint(); renderSettings();
           }).catch(function () {});
