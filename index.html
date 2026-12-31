@@ -104,6 +104,13 @@
   .dethead { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .dethead .editbtn { background: #ffffff; padding: 7px 12px; }
   .dettitle { min-width: 0; font-size: 14px; font-weight: 700; color: #2d2a3a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pie { display: flex; align-items: center; gap: 14px; padding: 8px 0 12px; }
+  .pie svg { width: 116px; height: 116px; flex-shrink: 0; display: block; }
+  .pie path, .pie circle { stroke: #ffffff; stroke-width: 1.6; stroke-linejoin: round; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .pielist { flex: 1; min-width: 0; }
+  .pielist .bdrow { justify-content: flex-start; align-items: center; gap: 7px; padding: 4px 0; }
+  .pielist i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .pielist .bdamt { margin-left: auto; }
   .bdname small { font-size: 10px; color: #00000059; }
   .calcrow { display: flex; gap: 6px; margin: 0 0 12px; }
   .calcrow button { flex: 1; border: none; border-radius: 9px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; background: #00000008; cursor: pointer; }
@@ -175,7 +182,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.44"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.45"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -1271,6 +1278,38 @@
       box.appendChild(g);
     });
   }
+  // 円グラフの色。隣り合う色が色覚によらず見分けられる順番なので、並びを変えない。7つ目からは「そのほか」にまとめる
+  var PIE_COLORS = ["#f3b0d4", "#b3d98f", "#a89ce0", "#f5cf8f", "#8fbce8", "#d9806a"], PIE_REST = "#dcdade";
+  // groups: breakdown の結果。名前が同じ行（固定費と変動費の「家賃」など）は1つにまとめる
+  function pieChart(groups, link) {
+    var map = Object.create(null), items = [], total = 0;
+    groups.forEach(function (rows) { rows.forEach(function (w) {
+      if (!(w[2] > 0)) return;
+      total += w[2];
+      if (!map[w[0]]) items.push(map[w[0]] = { name: w[0], sum: 0, ms: [] });
+      map[w[0]].sum += w[2]; map[w[0]].ms.push(w[3]);
+    }); });
+    items.sort(function (a, b) { return b.sum - a.sum; });
+    items.forEach(function (x, i) { x.color = PIE_COLORS[i]; });
+    if (items.length > PIE_COLORS.length + 1) { // 残りが1つだけなら、まとめずにその名前で出す
+      var rest = items.splice(PIE_COLORS.length);
+      items.push({ name: "そのほか" + rest.length + "項目", color: PIE_REST, sum: rest.reduce(function (n, x) { return n + x.sum; }, 0), ms: rest.reduce(function (a, x) { return a.concat(x.ms); }, []) });
+    } else if (items.length > PIE_COLORS.length) items[PIE_COLORS.length].color = PIE_REST;
+    var pct = function (x) { var v = x.sum / total * 100; return v < 1 ? "1%未満" : Math.round(v) + "%"; };
+    var at = 0, pt = function (f) { var a = (f - 0.25) * 2 * Math.PI; return (60 + 58 * Math.cos(a)).toFixed(3) + " " + (60 + 58 * Math.sin(a)).toFixed(3); };
+    var shapes = items.map(function (x) { // 真上から時計回りに、金額の大きい順
+      var f = x.sum / total, from = at; at += f;
+      if (f > 0.9999) return '<circle cx="60" cy="60" r="58" fill="' + x.color + '"/>';
+      return '<path fill="' + x.color + '" d="M60 60L' + pt(from) + 'A58 58 0 ' + (f > 0.5 ? 1 : 0) + ' 1 ' + pt(from + f) + 'Z"/>';
+    }).join("");
+    var box = el('<div class="pie"><svg viewBox="0 0 120 120" role="img" aria-label="' + esc("円グラフ　" + items.map(function (x) { return x.name + pct(x); }).join("、")) + '">' + shapes + '</svg><div class="pielist"></div></div>');
+    items.forEach(function (x, i) {
+      var match = function (t) { return x.ms.some(function (m) { return m(t); }); };
+      link(x.name, match, box.firstChild.children[i]);
+      box.lastChild.appendChild(link(x.name, match, el('<div class="bdrow"><i style="background:' + x.color + '"></i><span class="bdname">' + esc(x.name) + '</span><span class="bdamt">' + pct(x) + '</span></div>')));
+    });
+    return box;
+  }
   function renderStats() {
     if (state.detail) { renderDetail(statsEl); return; }
     statsEl.innerHTML = "";
@@ -1364,9 +1403,11 @@
       exp.forEach(function (t) {
         if (t.fixed) fixedSum += t.amount; else varSum += t.amount;
       });
+      var expGroups = breakdown(exp, "expense", function (t) { return !!t.fixed; }, function (t) { return t.category || NOCAT; });
+      body2.appendChild(pieChart(expGroups, expRow));
       body2.appendChild(expRow("固定費", function (t) { return !!t.fixed; }, el('<div class="bdrow"><span class="bdname">固定費</span><span class="bdamt">' + yenOut(fixedSum) + '</span></div>')));
       body2.appendChild(expRow("変動費", function (t) { return !t.fixed; }, el('<div class="bdrow"><span class="bdname">変動費</span><span class="bdamt">' + yenOut(varSum) + '</span></div>')));
-      breakdownRows(body2, breakdown(exp, "expense", function (t) { return !!t.fixed; }, function (t) { return t.category || NOCAT; }), yenOut, expRow);
+      breakdownRows(body2, expGroups, yenOut, expRow);
       body2.appendChild(el('<div class="subnote" style="margin-top:8px">※変動費は項目ごとの合計です。項目を入れていない支出は「（項目なし）」に入ります</div>'));
     }
     pad2.appendChild(bar2); pad2.appendChild(body2); card2.appendChild(pad2);
