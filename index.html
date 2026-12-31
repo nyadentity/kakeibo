@@ -111,6 +111,7 @@
   .pielist .bdrow { justify-content: flex-start; align-items: center; gap: 7px; padding: 4px 0; }
   .pielist i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
   .pielist .bdamt { margin-left: auto; }
+  .pielist .bdname { white-space: normal; line-height: 1.35; word-break: break-word; }
   .bdname small { font-size: 10px; color: #00000059; }
   .calcrow { display: flex; gap: 6px; margin: 0 0 12px; }
   .calcrow button { flex: 1; border: none; border-radius: 9px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; background: #00000008; cursor: pointer; }
@@ -182,7 +183,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.45"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.47"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -1278,23 +1279,29 @@
       box.appendChild(g);
     });
   }
-  // 円グラフの色。隣り合う色が色覚によらず見分けられる順番なので、並びを変えない。7つ目からは「そのほか」にまとめる
-  var PIE_COLORS = ["#f3b0d4", "#b3d98f", "#a89ce0", "#f5cf8f", "#8fbce8", "#d9806a"], PIE_REST = "#dcdade";
+  // 円グラフの色。隣り合う色が色覚によらず見分けられる順番なので、並びを変えない。7つ目からは「そのほかの固定費」「そのほかの変動費」にまとめる
+  var PIE_COLORS = ["#f3b0d4", "#b3d98f", "#a89ce0", "#f5cf8f", "#8fbce8", "#d9806a"], PIE_REST = ["#b9b6bf", "#dcdade"];
   // groups: breakdown の結果。名前が同じ行（固定費と変動費の「家賃」など）は1つにまとめる
   function pieChart(groups, link) {
     var map = Object.create(null), items = [], total = 0;
-    groups.forEach(function (rows) { rows.forEach(function (w) {
+    groups.forEach(function (rows, g) { rows.forEach(function (w) { // g: 0=固定費 1=変動費
       if (!(w[2] > 0)) return;
       total += w[2];
-      if (!map[w[0]]) items.push(map[w[0]] = { name: w[0], sum: 0, ms: [] });
-      map[w[0]].sum += w[2]; map[w[0]].ms.push(w[3]);
+      if (!map[w[0]]) items.push(map[w[0]] = { name: w[0], sum: 0, ms: [], parts: [] });
+      map[w[0]].sum += w[2]; map[w[0]].ms.push(w[3]); map[w[0]].parts.push({ g: g, name: w[0], sum: w[2], m: w[3] });
     }); });
     items.sort(function (a, b) { return b.sum - a.sum; });
     items.forEach(function (x, i) { x.color = PIE_COLORS[i]; });
-    if (items.length > PIE_COLORS.length + 1) { // 残りが1つだけなら、まとめずにその名前で出す
-      var rest = items.splice(PIE_COLORS.length);
-      items.push({ name: "そのほか" + rest.length + "項目", color: PIE_REST, sum: rest.reduce(function (n, x) { return n + x.sum; }, 0), ms: rest.reduce(function (a, x) { return a.concat(x.ms); }, []) });
-    } else if (items.length > PIE_COLORS.length) items[PIE_COLORS.length].color = PIE_REST;
+    if (items.length === PIE_COLORS.length + 1) items[PIE_COLORS.length].color = PIE_REST[1]; // 残りが1つだけなら、まとめずにその名前で出す
+    else if (items.length > PIE_COLORS.length) {
+      var parts = items.splice(PIE_COLORS.length).reduce(function (a, x) { return a.concat(x.parts); }, []);
+      ["そのほかの固定費", "そのほかの変動費"].forEach(function (label, g) {
+        var ps = parts.filter(function (q) { return q.g === g; });
+        if (!ps.length) return;
+        var one = ps.every(function (q) { return q.name === ps[0].name; }) && !parts.some(function (q) { return q.g !== g && q.name === ps[0].name; });
+        items.push({ name: one ? ps[0].name : label, color: PIE_REST[g], sum: ps.reduce(function (n, q) { return n + q.sum; }, 0), ms: ps.map(function (q) { return q.m; }) });
+      });
+    }
     var pct = function (x) { var v = x.sum / total * 100; return v < 1 ? "1%未満" : Math.round(v) + "%"; };
     var at = 0, pt = function (f) { var a = (f - 0.25) * 2 * Math.PI; return (60 + 58 * Math.cos(a)).toFixed(3) + " " + (60 + 58 * Math.sin(a)).toFixed(3); };
     var shapes = items.map(function (x) { // 真上から時計回りに、金額の大きい順
