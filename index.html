@@ -170,7 +170,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.42"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.43"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -1190,21 +1190,29 @@
   /* ---------- 統計 ---------- */
   // 内訳の行：固定費・固定収入を設定の順番で先に出し、そのあとに残りを金額の大きい順で出す
   // 設定から消した固定費など、設定にない固定の分は、固定のまとまりの最後に入れる
-  function breakdownRows(box, list, kind, isFixed, keyOf, fmt) {
+  // 戻り値：[固定の行, 残りの行]。行は [名前, 添える項目, 金額]
+  function breakdown(list, kind, isFixed, keyOf) {
     var bySet = Object.create(null), fixRest = Object.create(null), rest = Object.create(null), sets = fixedList(kind);
     list.forEach(function (t) {
       var f = t.id.indexOf("fx-") === 0 ? sets.find(function (x) { return x.id === t.id.slice(3, t.id.lastIndexOf("-")); }) : null;
       var map = f ? bySet : (isFixed(t) ? fixRest : rest), k = f ? f.id : keyOf(t);
       map[k] = (map[k] || 0) + (t.amount || 0);
     });
-    var sorted = function (m) { return Object.keys(m).map(function (k) { return [esc(k), m[k]]; }).sort(function (a, b) { return b[1] - a[1]; }); };
+    var sorted = function (m) { return Object.keys(m).map(function (k) { return [k, "", m[k]]; }).sort(function (a, b) { return b[2] - a[2]; }); };
     var first = sets.filter(function (f) { return f.id in bySet; }).map(function (f) {
-      return [esc(f.name) + (f.category && f.category !== f.name ? '<small>　' + esc(f.category) + '</small>' : ''), bySet[f.id]];
+      return [f.name, f.category && f.category !== f.name ? f.category : "", bySet[f.id]];
     }).concat(sorted(fixRest));
-    [first, sorted(rest)].forEach(function (rows) {
+    return [first, sorted(rest)];
+  }
+  function isFixedInc(t) { return t.id.indexOf("fx-") === 0; }
+  function incomeBreakdown(list) { // 収入には項目がないので、固定収入のほかはメモでまとめる
+    return breakdown(list, "income", isFixedInc, function (t) { return (t.memo || "").trim().replace(/\s+/g, " ") || "メモなし（" + accName(t.toId) + "）"; });
+  }
+  function breakdownRows(box, groups, fmt) {
+    groups.forEach(function (rows) {
       if (!rows.length) return;
       var g = el('<div class="breakline"></div>');
-      rows.forEach(function (r) { g.appendChild(el('<div class="bdrow"><span class="bdname">' + r[0] + '</span><span class="bdamt">' + fmt(r[1]) + '</span></div>')); });
+      rows.forEach(function (r) { g.appendChild(el('<div class="bdrow"><span class="bdname">' + esc(r[0]) + (r[1] ? '<small>　' + esc(r[1]) + '</small>' : '') + '</span><span class="bdamt">' + fmt(r[2]) + '</span></div>')); });
       box.appendChild(g);
     });
   }
@@ -1266,13 +1274,11 @@
     } else {
       var fixInc = 0, othInc = 0;
       inc.forEach(function (t) {
-        if (t.id.indexOf("fx-") === 0) fixInc += t.amount; else othInc += t.amount;
+        if (isFixedInc(t)) fixInc += t.amount; else othInc += t.amount;
       });
       bodyI.appendChild(el('<div class="bdrow"><span class="bdname">固定収入</span><span class="bdamt">' + yen(fixInc) + '</span></div>'));
       bodyI.appendChild(el('<div class="bdrow"><span class="bdname">そのほかの収入</span><span class="bdamt">' + yen(othInc) + '</span></div>'));
-      breakdownRows(bodyI, inc, "income", function (t) { return t.id.indexOf("fx-") === 0; }, function (t) {
-        return (t.memo || "").trim().replace(/\s+/g, " ") || "メモなし（" + accName(t.toId) + "）";
-      }, yen);
+      breakdownRows(bodyI, incomeBreakdown(inc), yen);
       bodyI.appendChild(el('<div class="subnote" style="margin-top:8px">※固定収入のほかは、メモが同じ収入をまとめています</div>'));
     }
     statsEl.appendChild(cardI);
@@ -1293,7 +1299,7 @@
       });
       body2.appendChild(el('<div class="bdrow"><span class="bdname">固定費</span><span class="bdamt">' + yenOut(fixedSum) + '</span></div>'));
       body2.appendChild(el('<div class="bdrow"><span class="bdname">変動費</span><span class="bdamt">' + yenOut(varSum) + '</span></div>'));
-      breakdownRows(body2, exp, "expense", function (t) { return !!t.fixed; }, function (t) { return t.category || NOCAT; }, yenOut);
+      breakdownRows(body2, breakdown(exp, "expense", function (t) { return !!t.fixed; }, function (t) { return t.category || NOCAT; }), yenOut);
       body2.appendChild(el('<div class="subnote" style="margin-top:8px">※変動費は項目ごとの合計です。項目を入れていない支出は「（項目なし）」に入ります</div>'));
     }
     pad2.appendChild(bar2); pad2.appendChild(body2); card2.appendChild(pad2);
@@ -1495,9 +1501,19 @@
       var x = L + i * 350; put(v[0], x, y, 20, SUB, true); put(yen(v[1]), x, y + 42, 32, INK, true);
     });
     y += 78;
+    var incs = list.filter(function (t) { return t.type === "income"; }), fixInc = incs.reduce(function (n, t) { return n + (isFixedInc(t) ? t.amount : 0); }, 0);
+    put("収入の内わけ　固定収入 " + yen(fixInc) + "　そのほか " + yen(o.income - fixInc), L, y, 20, SUB); y += 34;
     put("支出の内わけ　固定費 " + yenOut(o.fixed) + "　変動費 " + yenOut(o.variable), L, y, 20, SUB); y += 50;
+    if (incs.length) { // 固定収入（設定の順）→ そのほか（メモごと、金額の大きい順）
+      put("収入の内訳", L, y, 22, INK, true); y += 14; line(y, "#c9c8cc"); y += 34;
+      incomeBreakdown(incs).reduce(function (a, b) { return a.concat(b); }).forEach(function (c) {
+        var nm = wrap(c[0], 21, 640);
+        room(34); put(nm[0] + (nm.length > 1 ? "…" : ""), L, y, 21, INK); put(yen(c[2]), L + 860, y, 21, INK, false, true); y += 34;
+      });
+      y += 34;
+    }
     if (o.cats.length) {
-      put("項目別の支出", L, y, 22, INK, true); y += 14; line(y, "#c9c8cc"); y += 34;
+      room(120); put("項目別の支出", L, y, 22, INK, true); y += 14; line(y, "#c9c8cc"); y += 34;
       o.cats.forEach(function (c) { room(34); put(wrap(c[0], 21, 640)[0], L, y, 21, INK); put(yenOut(c[1]), L + 860, y, 21, INK, false, true); y += 34; });
       y += 34;
     }
