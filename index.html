@@ -183,7 +183,7 @@
 (function () {
   "use strict";
 
-  var APP_VERSION = "1.47"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
+  var APP_VERSION = "1.48"; // 設定画面の最後に表示。更新のたびにClaudeが自動で上げる
 
   /* ---------- IndexedDB ---------- */
   var DB_NAME = "kakeibo-db", ACC = "accounts", TX = "txs", META = "meta";
@@ -860,7 +860,9 @@
     var wbody = el('<div class="body"></div>');
     var tb = totalBudget();
     if (tb > 0) {
-      var spent = periodVarExpense(), left = tb - spent;
+      // 予算と比べるのは、予算のある項目の変動費だけ（項目を作る前の、以前の合計予算のときは変動費すべて）
+      var items = budgetItems(), allVar = periodVarExpense();
+      var spent = items.length ? items.reduce(function (n, f) { return n + periodVarExpense(f.name); }, 0) : allVar, left = tb - spent;
       var gauge = function (rest, total) {
         var pct = Math.max(0, Math.min(100, Math.round(rest / total * 100)));
         var g = el('<div class="budgetbar"><div style="width:' + pct + '%"></div></div>');
@@ -871,12 +873,11 @@
       wbody.appendChild(el('<div class="seclbl" style="margin:0 0 6px">' + (left < 0 ? '変動費（予算オーバー）' : '変動費予算のこり') + '</div>'));
       wbody.appendChild(el('<div class="total">' + (left < 0 ? yenOut(spent) : yen(left)) + '<small>/ 予算 ' + yen(tb) + '</small></div>'));
       wbody.appendChild(gauge(left, tb));
-      wbody.appendChild(el('<div class="subnote">' + (left < 0 ? '予算を ' + yen(0 - left) + ' 超えています' : 'このサイクルの変動費 ' + yenOut(spent)) + '</div>'));
-      var items = budgetItems();
+      wbody.appendChild(el('<div class="subnote">' + (left < 0 ? '予算を ' + yen(0 - left) + ' 超えています' : (items.length ? '予算のある項目の変動費 ' : 'このサイクルの変動費 ') + yenOut(spent)) + '</div>'));
       if (items.length) {
-        var bl = el('<div class="breakline"></div>'), inSum = 0;
+        var bl = el('<div class="breakline"></div>');
         items.forEach(function (f) {
-          var sp = periodVarExpense(f.name), rest = f.amount - sp; inSum += sp;
+          var sp = periodVarExpense(f.name), rest = f.amount - sp;
           // 残っている間は残りの額。超えたら、使った額をすべて見せて、超えた分は下に添える
           var it = el('<div class="accbud"><div class="bdrow"><span class="bdname">' + esc(f.name) + '<small>　' + esc(accName(f.fromId)) + '</small></span><span class="bdamt">' + (rest < 0 ? yenOut(sp) : yen(rest)) + '<small> / ' + yen(f.amount) + '</small></span></div></div>');
           it.appendChild(gauge(rest, f.amount));
@@ -890,7 +891,7 @@
             }
           }));
         });
-        if (spent - inSum > 0) bl.appendChild(el('<div class="subnote" style="margin-top:8px">予算のない項目の変動費 ' + yenOut(spent - inSum) + ' も合計から引いています</div>'));
+        if (allVar - spent > 0) bl.appendChild(el('<div class="subnote" style="margin-top:8px">予算のない項目の変動費 ' + yenOut(allVar - spent) + ' は、予算に入れていません</div>'));
         wbody.appendChild(bl);
       }
     } else {
@@ -2212,7 +2213,7 @@
         oclr.onclick = function () { oclr.disabled = true; clearOldBudget().then(function () { renderSettings({ where: "budget", text: "以前の予算を消しました" }); }, function () { oclr.disabled = false; }); };
         ocard.firstChild.appendChild(oclr); settingsEl.appendChild(ocard);
       }
-      settingsEl.appendChild(el('<p class="note" style="padding:0 4px 10px">項目の合計が、変動費の予算になります。記録の「項目」が同じ名前の支出を引きます（自動で記録された固定費は除きます）。</p>'));
+      settingsEl.appendChild(el('<p class="note" style="padding:0 4px 10px">項目の合計が、変動費の予算になります。記録の「項目」が同じ名前の支出だけを引きます。予算のない項目の支出と、自動で記録された固定費は引きません。</p>'));
     }
     if (msg && msg.where === k[0]) settingsEl.appendChild(el('<p class="okmsg">' + esc(msg.text) + '</p>'));
     });
